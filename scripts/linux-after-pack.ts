@@ -22,6 +22,8 @@ interface AfterPackContext {
 export default async function afterPack(context: AfterPackContext): Promise<void> {
   await prepareServerCompileCache(context);
   await removeSharedWriteAccess(context.appOutDir);
+  // The glibc ceiling guards packages that ship; an unpacked `dir` build runs where it was built.
+  if (context.targets.every((target) => target.name === "dir")) return;
   const { minimum } = await scanGlibcNeeds(context.appOutDir);
   for (const target of context.targets) {
     if (target.name !== "deb") continue;
