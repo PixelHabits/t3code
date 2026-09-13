@@ -644,9 +644,17 @@ const REMOTE_ENSURE_T3_HOME_SCRIPT = `if [ -L "$HOME/.t3" ] && [ ! -e "$HOME/.t3
   (cd "$HOME" && mkdir -p "$(readlink .t3)")
 fi`;
 
+// A ~/.t3 symlink is an existing home even when its target is missing on this host.
+const REMOTE_HOME_SCRIPT = `if [ -z "\${T3CODE_HOME:-}" ] && [ "$(uname -s 2>/dev/null || true)" = Linux ]; then
+  T3CODE_HOME="\${XDG_DATA_HOME:-$HOME/.local/share}/t3code"
+  if [ ! -d "$T3CODE_HOME" ] && { [ -d "$HOME/.t3" ] || [ -L "$HOME/.t3" ]; }; then T3CODE_HOME="$HOME/.t3"; fi
+  export T3CODE_HOME
+fi`;
+
 // The desktop app on the host also takes .launch.lock while it takes the home back from a managed server (DesktopHomeOwner.ts).
 const REMOTE_LAUNCH_SCRIPT = `set -eu
 @@T3_NODE_ENV_SCRIPT@@
+${REMOTE_HOME_SCRIPT}
 STATE_KEY="$1"
 LAUNCHER_ID="\${2:-}"
 STATE_DIR="\${T3CODE_HOME:-$HOME/.t3}/ssh-launch/$STATE_KEY"
@@ -1177,6 +1185,7 @@ printf '{"remotePort":%s,%s"serverKind":"%s"}\\n' "$REMOTE_PORT" "$REMOTE_HOST_F
 `;
 
 const REMOTE_PAIRING_SCRIPT = `set -eu
+${REMOTE_HOME_SCRIPT}
 STATE_DIR="\${T3CODE_HOME:-$HOME/.t3}/ssh-launch/@@T3_STATE_KEY@@"
 DEFAULT_SERVER_HOME="\${T3CODE_HOME:-$HOME/.t3}"
 RUNNER_FILE="$STATE_DIR/run-t3.sh"
@@ -1191,6 +1200,7 @@ PAIRING_BASE_DIR="$DEFAULT_SERVER_HOME"
 `;
 
 const REMOTE_STOP_SCRIPT = `set -eu
+${REMOTE_HOME_SCRIPT}
 STATE_DIR="\${T3CODE_HOME:-$HOME/.t3}/ssh-launch/@@T3_STATE_KEY@@"
 PID_FILE="$STATE_DIR/pid"
 PORT_FILE="$STATE_DIR/port"
@@ -1223,6 +1233,7 @@ printf '{"stopped":true}\\n'
 `;
 
 const REMOTE_LOG_TAIL_SCRIPT = `set -eu
+${REMOTE_HOME_SCRIPT}
 STATE_DIR="\${T3CODE_HOME:-$HOME/.t3}/ssh-launch/@@T3_STATE_KEY@@"
 LOG_FILE="$STATE_DIR/server.log"
 if [ -f "$LOG_FILE" ]; then
