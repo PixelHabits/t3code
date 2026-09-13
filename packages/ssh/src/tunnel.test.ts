@@ -992,7 +992,7 @@ server.listen(Number(flag("--port") ?? 0), "127.0.0.1", () => {
         return realSpawner.spawn(
           ChildProcess.make("setsid", ["-w", ...remoteArgs], {
             ...command.options,
-            env: { PATH: process.env.PATH ?? "", HOME: home },
+            env: { PATH: process.env.PATH ?? "", HOME: home, T3CODE_HOME: `${home}/.t3` },
             extendEnv: false,
           }),
         );
@@ -1240,7 +1240,9 @@ const canBind = (port) =>
   const runScript = (home: string, args: ReadonlyArray<string>) =>
     Effect.gen(function* () {
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const child = yield* spawner.spawn(ChildProcess.make("sh", args, { env: { HOME: home } }));
+      const child = yield* spawner.spawn(
+        ChildProcess.make("sh", args, { env: { HOME: home, T3CODE_HOME: `${home}/.t3` } }),
+      );
       const collect = (stream: Stream.Stream<Uint8Array, PlatformError.PlatformError>) =>
         stream.pipe(Stream.decodeText(), Stream.mkString);
       const [stdout, stderr, exitCode] = yield* Effect.all(
@@ -1486,7 +1488,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("remote stop sc
         return realSpawner.spawn(
           ChildProcess.make(remote as string, remoteArgs, {
             ...command.options,
-            env: { PATH: process.env.PATH ?? "", HOME: home },
+            env: { PATH: process.env.PATH ?? "", HOME: home, T3CODE_HOME: `${home}/.t3` },
             extendEnv: false,
           }),
         );
