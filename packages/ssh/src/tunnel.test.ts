@@ -107,8 +107,11 @@ const ARCHIVE = { archiveVersion: "1.2.3-preview.20260911.4" } as const;
 
 // The launch's POSIX bootstrap without the account login shell around it, so the
 // test machine's login profile cannot move HOME.
-const launchStateKey = (command: ChildProcess.Command) =>
-  /exec sh -s -- ([^"]+)"/u.exec(commandArgs(command).join(" "))?.[1];
+// Launch, pairing, stop and log commands all end in `exec sh -s [-- args]` inside a login shell.
+const remoteLoginScript = (command: ChildProcess.Command) =>
+  /exec sh -s(?: -- ([^"]+))?"/u.exec(commandArgs(command).join(" "));
+
+const launchStateKey = (command: ChildProcess.Command) => remoteLoginScript(command)?.[1];
 
 describe("ssh tunnel scripts", () => {
   it("rejects archive versions that are not a single exact version segment", () => {
@@ -896,7 +899,7 @@ describe("ssh tunnel scripts", () => {
               }
               return tunnel;
             }
-            if (args.includes("-c")) {
+            if (launchStateKey(command) !== undefined) {
               if (isTarget) {
                 launches += 1;
                 remoteRunning = true;
@@ -1103,11 +1106,12 @@ server.listen(Number(flag("--port") ?? 0), host, () => {
           return realSpawner.spawn(command);
         }
         if (command.args.includes("-G")) return Effect.succeed(makeSuccessfulProcess(""));
-        const stateKey = launchStateKey(command);
+        const script = remoteLoginScript(command);
+        // Running the script with plain sh keeps host profiles out.
         const remoteArgs =
-          stateKey === undefined
+          script === null
             ? command.args.slice(command.args.indexOf("--") + 2)
-            : ["sh", "-s", "--", ...stateKey.split(" ")];
+            : ["sh", "-s", ...(script[1] === undefined ? [] : ["--", ...script[1].split(" ")])];
         return realSpawner.spawn(
           ChildProcess.make("setsid", ["-w", ...remoteArgs], {
             ...command.options,
@@ -1730,7 +1734,49 @@ describe("SSH launch during desktop update", () => {
   );
 });
 
-describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("remote stop script", () => {
+describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("remote scripts over SSH", () => {
+  const target = { alias: "devbox", hostname: "devbox", username: null, port: null } as const;
+  const disconnect = Effect.flatMap(SshTunnel.SshEnvironmentManager, (manager) =>
+    manager.disconnectEnvironment(target),
+  );
+
+  // Runs each SSH command as sshd does, under a Bash login shell that reads no host profiles.
+  const overSsh = <A, E, R>(
+    root: string,
+    env: Record<string, string>,
+    effect: Effect.Effect<A, E, R>,
+  ) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const bash = `${root}/bash`;
+      yield* fs.writeFileString(bash, '#!/bin/sh\nexec /bin/bash --noprofile "$@"\n');
+      yield* fs.chmod(bash, 0o755);
+      const sshAsLocalShell = ChildProcessSpawner.make((command) => {
+        if (command._tag !== "StandardCommand" || command.command !== "ssh") {
+          return realSpawner.spawn(command);
+        }
+        if (command.args.includes("-G")) return Effect.succeed(makeSuccessfulProcess(""));
+        const remoteCommand = command.args.slice(command.args.indexOf("--") + 2).join(" ");
+        return realSpawner.spawn(
+          ChildProcess.make("/bin/sh", ["-c", remoteCommand], {
+            ...command.options,
+            env: { PATH: process.env.PATH ?? "", SHELL: bash, ...env },
+            extendEnv: false,
+          }),
+        );
+      });
+      const layer = Layer.mergeAll(
+        NodeServices.layer,
+        Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, sshAsLocalShell),
+        Layer.succeed(HttpClient.HttpClient, testHttpClient),
+        Layer.succeed(NetService.NetService, testNetService),
+        SshAuth.SshPasswordPrompt.disabledLayer,
+        SshTunnel.SshEnvironmentManager.layer({ resolveCliRunner: Effect.succeed(ARCHIVE) }),
+      );
+      return yield* effect.pipe(Effect.provide(layer));
+    });
+
   // In a container whose PID 1 never reaps orphans (`sshd && exec sleep infinity`),
   // a stopped server stays a zombie, and kill -0 still accepts its PID.
   it.live("disconnecting stops a managed server whose exit is never reaped", () =>
@@ -1739,7 +1785,6 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("remote stop sc
       const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-stop-zombie-" });
       const home = `${root}/home`;
-      const target = { alias: "devbox", hostname: "devbox", username: null, port: null } as const;
       const stateDir = `${home}/.t3/ssh-launch/${yield* remoteStateKey(target)}`;
       yield* fs.makeDirectory(stateDir, { recursive: true });
       // The shell starts the server, then becomes a sleep that never waits for it.
@@ -1758,33 +1803,29 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("remote stop sc
       yield* fs.writeFileString(`${stateDir}/pid`, `${serverPid}\n`);
       yield* fs.writeFileString(`${stateDir}/port`, "5999\n");
       yield* fs.writeFileString(`${stateDir}/managed`, "managed\n");
-      const sshAsLocalShell = ChildProcessSpawner.make((command) => {
-        if (command._tag !== "StandardCommand" || command.command !== "ssh") {
-          return realSpawner.spawn(command);
-        }
-        if (command.args.includes("-G")) return Effect.succeed(makeSuccessfulProcess(""));
-        const [remote = "sh", ...remoteArgs] = command.args.slice(command.args.indexOf("--") + 2);
-        return realSpawner.spawn(
-          ChildProcess.make(remote as string, remoteArgs, {
-            ...command.options,
-            env: { PATH: process.env.PATH ?? "", HOME: home },
-            extendEnv: false,
-          }),
-        );
-      });
-      const layer = Layer.mergeAll(
-        NodeServices.layer,
-        Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, sshAsLocalShell),
-        Layer.succeed(HttpClient.HttpClient, testHttpClient),
-        Layer.succeed(NetService.NetService, testNetService),
-        SshAuth.SshPasswordPrompt.disabledLayer,
-        SshTunnel.SshEnvironmentManager.layer({ resolveCliRunner: Effect.succeed(ARCHIVE) }),
+
+      yield* overSsh(root, { HOME: home }, disconnect);
+      assert.isFalse(yield* fs.exists(`${stateDir}/pid`), "the stopped server is still on record");
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.live("disconnecting stops the server in the T3 home the remote login profile exports", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-stop-home-" });
+      const stateDir = `${root}/custom/ssh-launch/${yield* remoteStateKey(target)}`;
+      yield* fs.makeDirectory(stateDir, { recursive: true });
+      yield* fs.writeFileString(`${stateDir}/managed`, "managed\n");
+      yield* fs.writeFileString(
+        `${root}/profile`,
+        `if shopt -q login_shell; then export T3CODE_HOME='${root}/custom'; fi\n`,
       );
 
-      yield* Effect.flatMap(SshTunnel.SshEnvironmentManager, (manager) =>
-        manager.disconnectEnvironment(target),
-      ).pipe(Effect.provide(layer));
-      assert.isFalse(yield* fs.exists(`${stateDir}/pid`), "the stopped server is still on record");
+      yield* overSsh(root, { HOME: `${root}/home`, BASH_ENV: `${root}/profile` }, disconnect);
+      assert.isFalse(
+        yield* fs.exists(`${stateDir}/managed`),
+        "stop looked for the server outside the exported T3 home",
+      );
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 });
