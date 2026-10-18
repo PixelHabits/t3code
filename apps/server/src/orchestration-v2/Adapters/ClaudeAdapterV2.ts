@@ -33,6 +33,7 @@ import {
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { viewedImagePreviewPath } from "@t3tools/shared/mediaPreview";
 import { pastedUrl } from "@t3tools/shared/oauthCallback";
+import { encodeResourceAttributes } from "@t3tools/shared/otelEnvironment";
 import {
   addClaudeLedgerUsage,
   claudeLedgerDelta,
@@ -2641,7 +2642,7 @@ function claudeLiveSelectionFlagSettings(
 // connect, and Claude Code tells the agent they disconnected. Explicit instance values still win.
 export function claudeQueryEnvironment(
   environment: NodeJS.ProcessEnv,
-  appThread: Pick<OrchestrationV2AppThread, "lineage">,
+  appThread: Pick<OrchestrationV2AppThread, "id" | "projectId" | "lineage">,
   subagentPromptCacheTtl: "5m" | "1h" | undefined,
   resume = false,
 ): NodeJS.ProcessEnv {
@@ -2652,11 +2653,16 @@ export function claudeQueryEnvironment(
       ? subagentPromptCacheTtl
       : undefined;
   const blockingMcpConnect = resume && environment.MCP_CONNECTION_NONBLOCKING === undefined;
-  if (promptCacheTtl === undefined && !blockingMcpConnect) {
-    return environment;
-  }
+  // Claude Code stamps these resource attributes on all of its telemetry. One
+  // process serves one thread across many turns, so no per-run id belongs here.
+  const threadIds = encodeResourceAttributes({
+    "t3.thread_id": appThread.id,
+    "t3.project_id": appThread.projectId,
+  });
+  const resourceAttributes = environment.OTEL_RESOURCE_ATTRIBUTES;
   return {
     ...environment,
+    OTEL_RESOURCE_ATTRIBUTES: resourceAttributes ? `${resourceAttributes},${threadIds}` : threadIds,
     ...(promptCacheTtl === undefined ? {} : { CLAUDE_CODE_PROMPT_CACHE_TTL: promptCacheTtl }),
     ...(blockingMcpConnect ? { MCP_CONNECTION_NONBLOCKING: "0" } : {}),
   };
