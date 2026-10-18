@@ -38,6 +38,7 @@ import {
   type OrchestrationV2AppThread,
   type OrchestrationV2PendingBackgroundTask,
   OrchestrationV2ProviderThread,
+  ProjectId,
   ProviderDriverKind,
   ProviderSessionId,
   ProviderTurnId,
@@ -650,6 +651,8 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
 
   it("makes a resumed Claude session wait for its MCP servers before the first request", () => {
     const appThread = {
+      id: ThreadId.make("t"),
+      projectId: ProjectId.make("p"),
       lineage: {
         parentThreadId: null,
         relationshipToParent: null,
@@ -662,6 +665,28 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
     assert.equal(nonblocking({}, true), "0");
     assert.isUndefined(nonblocking({}, false));
     assert.equal(nonblocking({ MCP_CONNECTION_NONBLOCKING: "1" }, true), "1");
+  });
+
+  it("adds the thread and project ids to the Claude Code telemetry resource attributes", () => {
+    const environment = ClaudeAdapter.claudeQueryEnvironment(
+      { OTEL_RESOURCE_ATTRIBUTES: "deployment.environment=local" },
+      {
+        id: ThreadId.make("thread:delegated-task:command%3Amcp%3Aprobe"),
+        projectId: ProjectId.make("project-1"),
+        lineage: {
+          parentThreadId: null,
+          relationshipToParent: null,
+          rootThreadId: ThreadId.make("thread:delegated-task:command%3Amcp%3Aprobe"),
+        },
+      },
+      undefined,
+    );
+    assert.equal(
+      environment.OTEL_RESOURCE_ATTRIBUTES,
+      "deployment.environment=local" +
+        ",t3.thread_id=thread%3Adelegated-task%3Acommand%253Amcp%253Aprobe" +
+        ",t3.project_id=project-1",
+    );
   });
 
   it.each([
@@ -2213,6 +2238,8 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
         assert.deepStrictEqual((yield* opened()).env, {
           PATH: "/usr/bin",
           CLAUDE_CODE_ENABLE_CFC: "1",
+          OTEL_RESOURCE_ATTRIBUTES:
+            "t3.thread_id=thread-claude-test,t3.project_id=project%3Aadapter-harness",
         });
         assert.deepStrictEqual(sharedEnv, { PATH: "/usr/bin" });
         assert.isUndefined((yield* opened({ browserAccess: false })).env?.CLAUDE_CODE_ENABLE_CFC);
