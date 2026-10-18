@@ -2982,6 +2982,17 @@ export function claudeQueryEnvironment(
   };
 }
 
+// Claude Code stamps these resource attributes on all of its telemetry. One process serves one
+// thread across many turns, so no per-run id belongs here.
+function claudeTelemetryEnvironment(
+  environment: NodeJS.ProcessEnv,
+  appThread: Pick<OrchestrationV2AppThread, "id" | "projectId">,
+) {
+  const ids = `t3.thread_id=${encodeURIComponent(appThread.id)},t3.project_id=${encodeURIComponent(appThread.projectId)}`;
+  const inherited = environment.OTEL_RESOURCE_ATTRIBUTES;
+  return { OTEL_RESOURCE_ATTRIBUTES: inherited ? `${inherited},${ids}` : ids };
+}
+
 // Claude Code's auto tool search sends every MCP schema in full while they fit under a share of the
 // context window, which T3's tools do on 1M models. auto:0 already means on and auto:100 off.
 function claudeToolSearchOverride(value: string | undefined): "true" | undefined {
@@ -17446,6 +17457,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               {
                 ...adapterOptions.environment,
                 ...ProviderAdapter.runtimePolicyEnvironment(turnInput.runtimePolicy),
+                ...claudeTelemetryEnvironment(adapterOptions.environment, turnInput.appThread),
               },
               turnInput.appThread,
               turnInput.appThread.lineage.relationshipToParent === "subagent"

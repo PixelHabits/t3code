@@ -2546,6 +2546,8 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
         assert.deepStrictEqual((yield* opened()).env, {
           PATH: "/usr/bin",
           CLAUDE_CODE_ENABLE_CFC: "1",
+          OTEL_RESOURCE_ATTRIBUTES:
+            "t3.thread_id=thread-claude-test,t3.project_id=project%3Aadapter-harness",
         });
         assert.deepStrictEqual(sharedEnv, { PATH: "/usr/bin" });
 
