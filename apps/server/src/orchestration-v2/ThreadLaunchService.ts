@@ -67,6 +67,7 @@ import type * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { parseGitCloneProgressLine } from "../project/gitCloneProgress.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
+import { makeIsBareWorktreeContainer } from "../project/worktreeContainer.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -387,6 +388,7 @@ const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const isBareWorktreeContainer = yield* makeIsBareWorktreeContainer;
   // A project-folder launch that names no branch records the folder's checkout, as the composer does.
   const launchBranch = (strategy: ThreadLaunchWorkspaceStrategy, workspaceRoot: string) =>
     strategy.type === "root" && strategy.branch === undefined
@@ -636,6 +638,7 @@ const make = Effect.gen(function* () {
       .getById(projectId)
       .pipe(Effect.orElseSucceed(() => Option.none()));
     if (Option.isNone(project)) return false;
+    if (yield* isBareWorktreeContainer(project.value.workspaceRoot)) return false;
     // Unlike `git.repositoryRoot`, this fails on a repository Git cannot read, which is not "no repository".
     return yield* checkpointStore.isGitRepository(project.value.workspaceRoot).pipe(
       Effect.map((isRepository) => !isRepository),
@@ -809,7 +812,7 @@ const make = Effect.gen(function* () {
       );
 
       const requestedBranch = input.workspaceStrategy.branch;
-      const generatedTemporaryBranch =
+      let generatedTemporaryBranch =
         input.workspaceStrategy.type === "worktree" && requestedBranch === undefined;
       let branch: string | null;
       if (generatedTemporaryBranch) {
@@ -960,11 +963,26 @@ const make = Effect.gen(function* () {
             }
           }
         }
+        // A container worktree's folder comes from its branch, so the branch is named before checkout.
+        // A launch without a name keeps the temporary branch, and the rename below reports why.
+        let namedBeforeCheckout = false;
+        if (branchName !== null && (yield* isBareWorktreeContainer(project.workspaceRoot))) {
+          const named = yield* Fiber.join(branchName).pipe(Effect.option);
+          if (Option.isSome(named)) {
+            branch = named.value.branch;
+            generatedTemporaryBranch = false;
+            namedBeforeCheckout = true;
+          }
+        }
         yield* setupTracker.stageStatus(threadId, "checkout", "running");
         // Set when a repository the project only contains could not get its worktree.
         let leftOutDetail: string | undefined;
         let submoduleProgressReportedAt = Number.NEGATIVE_INFINITY;
         const progress: GitVcsDriver.CreateWorktreeProgress = {
+          onBranchCreated: (created) =>
+            Effect.sync(() => {
+              createdBranch = created;
+            }),
           onWorktreeClaimed: (path) =>
             Effect.sync(() => {
               createdWorktreePath = path;
@@ -1014,7 +1032,7 @@ const make = Effect.gen(function* () {
                     baseRefName,
                     path: null,
                   },
-                  { progress, preparedCheckout },
+                  { progress, preparedCheckout, suffixTakenBranch: namedBeforeCheckout },
                 )
                 .pipe(
                   Effect.catchIf(
@@ -1691,7 +1709,7 @@ const make = Effect.gen(function* () {
         yield* validateReusableThread(input, candidateThreadId);
       }
 
-      const workspaceStrategy: ThreadLaunchWorkspaceStrategy =
+      const folderStrategy: ThreadLaunchWorkspaceStrategy =
         input.workspaceStrategy.type === "root" && Option.isNone(launchReceipt)
           ? Option.match(
               yield* managedFolders
@@ -1707,6 +1725,17 @@ const make = Effect.gen(function* () {
               },
             )
           : input.workspaceStrategy;
+      // A bare container's project-folder threads work in its default worktree.
+      const containerCheckout =
+        folderStrategy.type === "root" && Option.isNone(launchReceipt)
+          ? yield* git
+              .projectFolderCheckout(project.workspaceRoot)
+              .pipe(Effect.mapError(mapError(input, "resolve-project", candidateThreadId)))
+          : null;
+      const workspaceStrategy: ThreadLaunchWorkspaceStrategy =
+        containerCheckout === null
+          ? folderStrategy
+          : { type: "existing_worktree", ...containerCheckout };
       const initialBranch = yield* Effect.interruptible(
         launchBranch(workspaceStrategy, project.workspaceRoot),
       );

@@ -13,6 +13,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
+import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import {
   OrchestratorDispatchError,
   threadHasUnfinishedWork,
@@ -72,6 +73,7 @@ export class ThreadWorkspaceService extends Context.Service<
 >()("t3/project/ThreadWorkspaceService") {}
 
 const make = Effect.gen(function* () {
+  const git = yield* GitWorkflowService.GitWorkflowService;
   const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
   const projects = yield* ProjectService.ProjectService;
   const threads = yield* ThreadManagementService.ThreadManagementService;
@@ -365,6 +367,12 @@ const make = Effect.gen(function* () {
             ),
             Effect.mapError(fail("Could not create a No project folder.")),
           );
+      } else {
+        // A bare container's project-folder threads work in its default worktree.
+        worktreePath = yield* git.projectFolderCheckout(project.workspaceRoot).pipe(
+          Effect.map((checkout) => checkout?.worktreePath ?? null),
+          Effect.mapError((cause) => new ThreadWorkspaceError({ reason: cause.message, cause })),
+        );
       }
       const commandId = CommandId.make(`thread-workspace-move:${yield* randomId}`);
       yield* Effect.uninterruptible(

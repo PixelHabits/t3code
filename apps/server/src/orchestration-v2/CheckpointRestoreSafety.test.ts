@@ -30,6 +30,7 @@ import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { makeIsOwnerCheckout } from "../project/worktreeContainer.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
@@ -95,12 +96,18 @@ const checkIsolated = (
   } | null = null,
 ) =>
   Effect.gen(function* () {
-    return yield* isCheckpointRestoreIsolated(thread, scope, taskFolder, {
-      fileSystem: yield* FileSystem.FileSystem,
-      path: yield* Path.Path,
-      projections: yield* ProjectionStore.ProjectionStoreV2,
-      projects: yield* ProjectStore.ProjectStoreV2,
-    });
+    return yield* isCheckpointRestoreIsolated(
+      { ...thread, projectId: ProjectId.make("restore-project") },
+      scope,
+      taskFolder,
+      {
+        fileSystem: yield* FileSystem.FileSystem,
+        path: yield* Path.Path,
+        projections: yield* ProjectionStore.ProjectionStoreV2,
+        projects: yield* ProjectStore.ProjectStoreV2,
+        isOwnerCheckout: yield* makeIsOwnerCheckout,
+      },
+    );
   });
 
 const makeSubagentRecord = (
@@ -366,6 +373,7 @@ it.effect.each([
   "sibling",
   "shared-provider",
   "conversation",
+  "container-owner-checkout",
 ] as const)("preserves overlapping workspace files, owner=%s", (owner) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -375,7 +383,8 @@ it.effect.each([
     );
     const repoDir = path.join(parent, "repo");
     const worktreesDir = path.join(parent, "worktrees");
-    const cwd = path.join(worktreesDir, "worktree");
+    const container = owner === "container-owner-checkout" ? path.join(parent, "bare") : null;
+    const cwd = container ? path.join(container, "main") : path.join(worktreesDir, "worktree");
     const nested = path.join(cwd, "nested");
     const sibling = path.join(worktreesDir, "worktree2");
     const otherFile = path.join(nested, "other-thread.txt");
@@ -415,21 +424,28 @@ it.effect.each([
     yield* Effect.gen(function* () {
       const git = yield* initGitRepo(repoDir, { "README.md": "start\n" });
       yield* fs.makeDirectory(worktreesDir, { recursive: true });
-      yield* git("worktree", "add", "-b", "feature", cwd);
+      if (container) {
+        yield* git("clone", "--bare", "--", repoDir, path.join(container, ".bare"));
+        yield* fs.writeFileString(path.join(container, ".git"), "gitdir: ./.bare\n");
+        yield* git("-C", container, "worktree", "add", "--", cwd, "main");
+        yield* git("-C", cwd, "switch", "-c", "topic");
+      } else {
+        yield* git("worktree", "add", "-b", "feature", cwd);
+      }
       yield* fs.makeDirectory(sibling, { recursive: true });
 
       yield* seedRealGitRollbackThread({
         prefix: "current",
         threadId,
         projectId,
-        workspaceRoot: repoDir,
+        workspaceRoot: container ?? repoDir,
         instanceId,
         providerThreadId,
         providerSessionId,
         scopeId,
         checkpointId,
         worktreePath: cwd,
-        branch: "feature",
+        branch: container ? "topic" : "feature",
       });
 
       // Write the overlapping uncommitted file after the baseline checkpoint was captured.
@@ -744,12 +760,13 @@ it.effect("builds full thread shells only for threads in the restored worktree",
     }
     let shellsBuilt = 0;
     const isolated = yield* isCheckpointRestoreIsolated(
-      { id: parentId, worktreePath },
+      { id: parentId, projectId: ProjectId.make("restore-project"), worktreePath },
       { cwd: worktreePath },
       null,
       {
         fileSystem,
         path,
+        isOwnerCheckout: yield* makeIsOwnerCheckout,
         projects: yield* ProjectStore.ProjectStoreV2,
         projections: {
           ...projections,

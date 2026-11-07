@@ -5800,6 +5800,7 @@ const layerScratchPromotionTest = ThreadWorkspaceService.layer.pipe(
       createNamedProject: () => Effect.die("unused createNamedProject"),
     }),
   ),
+  Layer.provide(layerGitWorkflowTest),
   Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   Layer.provideMerge(layerProjectDeletionTest),
 );

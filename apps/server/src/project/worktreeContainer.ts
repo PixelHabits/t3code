@@ -1,7 +1,9 @@
+import { isBareGitConfig } from "@t3tools/shared/git";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 
 import * as ProcessRunner from "../processRunner.ts";
 import { explicitBareRepositoryEnv, unsetInheritedRepositoryEnv } from "../vcs/VcsProcess.ts";
@@ -14,6 +16,9 @@ export const parseGitfileTarget = (contents: string): string | undefined => {
 };
 
 const splitNul = (stdout: string) => stdout.split("\0").filter((entry) => entry !== "");
+
+/** Git deletes a worktree's admin folder, and this file in it, when the worktree is removed. */
+export const CREATED_WORKTREE_MARKER = "t3code-created";
 
 /**
  * Whether a folder only holds a repository's metadata and worktrees: its `.git` file points at
@@ -97,3 +102,74 @@ export const makeIsWorktreeContainer = Effect.gen(function* () {
     return false;
   });
 });
+
+/**
+ * A bare worktree container: `.git` is a file naming `.bare`, a bare repository. T3 Code takes the
+ * folder as a project, runs Git in it, and keeps the repository's checkouts as its children.
+ */
+export const makeIsBareWorktreeContainer = Effect.gen(function* () {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  return Effect.fn("WorktreeContainer.isBareWorktreeContainer")(
+    function* (folder: string) {
+      const gitDir = path.join(folder, ".bare");
+      const target = parseGitfileTarget(
+        yield* fileSystem.readFileString(path.join(folder, ".git")),
+      );
+      if (target === undefined) return false;
+      const [pointed, bare] = yield* Effect.all([
+        fileSystem.realPath(path.resolve(folder, target)),
+        fileSystem.realPath(gitDir),
+      ]);
+      return (
+        pointed === bare &&
+        isBareGitConfig(yield* fileSystem.readFileString(path.join(gitDir, "config")))
+      );
+    },
+    Effect.orElseSucceed(() => false),
+  );
+});
+
+/**
+ * Whether a folder is a bare container's child that T3 Code did not create: Git's admin folder for
+ * it has no marker. Git deletes the admin folder when it forgets a worktree, so an existing child
+ * without one is the owner's too. A child this cannot read counts as the owner's.
+ */
+export const makeIsOwnerCheckout = Effect.gen(function* () {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const isBareWorktreeContainer = yield* makeIsBareWorktreeContainer;
+  return Effect.fn("WorktreeContainer.isOwnerCheckout")(
+    function* (projectRoot: string, folder: string) {
+      if (!(yield* isBareWorktreeContainer(projectRoot))) return false;
+      const container = yield* fileSystem.realPath(projectRoot);
+      const parent = yield* fileSystem.realPath(path.dirname(folder)).pipe(Effect.option);
+      if (parent._tag === "None" || parent.value !== container) return false;
+      const gitFile = path.join(container, path.basename(folder), ".git");
+      const adminRoot = path.join(container, ".bare", "worktrees");
+      const names = yield* fileSystem
+        .readDirectory(adminRoot)
+        .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed([])));
+      for (const name of names) {
+        const adminDir = path.join(adminRoot, name);
+        const recorded = yield* fileSystem
+          .readFileString(path.join(adminDir, "gitdir"))
+          .pipe(Effect.orElseSucceed(() => ""));
+        // Git writes this path relative to the admin folder under worktree.useRelativePaths.
+        if (path.resolve(adminDir, recorded.trim()) === gitFile)
+          return !(yield* fileSystem.exists(path.join(adminDir, CREATED_WORKTREE_MARKER)));
+      }
+      return yield* fileSystem.exists(folder);
+    },
+    Effect.orElseSucceed(() => true),
+  );
+});
+
+export class ContainerDefaultWorktreeMissingError extends Schema.TaggedError<ContainerDefaultWorktreeMissingError>()(
+  "ContainerDefaultWorktreeMissingError",
+  { container: Schema.String, branch: Schema.String },
+) {
+  override get message(): string {
+    return `No worktree of ${this.container} has its default branch ${this.branch} checked out. Run git worktree add ${this.branch} ${this.branch} in that folder, or start the thread in a new worktree.`;
+  }
+}

@@ -7,6 +7,7 @@ import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 
 import * as ServerConfig from "./config.ts";
 import * as ServerSettings from "./serverSettings.ts";
+import { makeIsBareWorktreeContainer, makeIsOwnerCheckout } from "./project/worktreeContainer.ts";
 
 /** Null for filesystem roots or settings not absolute on this host, including synced foreign-platform paths. */
 export function resolveWorktreesDirectory(
@@ -50,6 +51,8 @@ export const makeIsManagedWorktreePath = Effect.gen(function* () {
   const path = yield* Path.Path;
   const serverConfig = yield* ServerConfig.ServerConfig;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const isBareWorktreeContainer = yield* makeIsBareWorktreeContainer;
+  const isOwnerCheckout = yield* makeIsOwnerCheckout;
 
   // Match Git's symlink-following location: nearest real ancestor plus missing path components.
   const realLocation = (target: string): Effect.Effect<string> =>
@@ -83,6 +86,10 @@ export const makeIsManagedWorktreePath = Effect.gen(function* () {
       realLocation,
     );
     const candidate = yield* realLocation(worktreePath);
+    // A container's children are its own worktrees, whatever the roots. A missing one Git no longer
+    // knows overwrites nothing, so it may come back; creating it marks it again.
+    const parent = path.dirname(candidate);
+    if (yield* isBareWorktreeContainer(parent)) return !(yield* isOwnerCheckout(parent, candidate));
     return roots.some((root) => {
       if (isFilesystemRoot(root, path)) return false;
       const relative = path.relative(root, candidate);

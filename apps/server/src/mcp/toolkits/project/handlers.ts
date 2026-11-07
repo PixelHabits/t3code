@@ -24,6 +24,7 @@ import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration
 import { outputRequestProblem } from "../../../orchestration-v2/runOutput.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
+import { ContainerDefaultWorktreeMissingError } from "../../../project/worktreeContainer.ts";
 import * as HandoffImport from "../../../peer/handoff/HandoffImport.ts";
 import { resolveTarget } from "../../../pullRequest/pullRequestTarget.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
@@ -70,6 +71,7 @@ import { ThreadToolkit } from "../thread/tools.ts";
 import { type ProjectListRow, ProjectToolkit } from "./tools.ts";
 
 const isAboveCeilingError = Schema.is(OrchestratorRuntimeModeAboveCeilingError);
+const isContainerDefaultWorktreeMissingError = Schema.is(ContainerDefaultWorktreeMissingError);
 const isMissingFolderError = Schema.is(WorkspacePaths.WorkspaceRootNotExistsError);
 const isNotFolderError = Schema.is(WorkspacePaths.WorkspaceRootNotDirectoryError);
 
@@ -640,6 +642,15 @@ const launchesThread = McpToolAccess.startsThreads(
             return new OrchestratorMcpFailure({
               code: "invalid_request",
               message: error.message,
+            });
+          }
+          if (
+            error._tag === "ThreadLaunchError" &&
+            isContainerDefaultWorktreeMissingError(error.cause)
+          ) {
+            return new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: error.cause.message,
             });
           }
           // The administrator's ceiling refuses the mode; say so rather than "unavailable".

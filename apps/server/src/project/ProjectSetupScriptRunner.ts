@@ -25,6 +25,7 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as ProjectService from "./ProjectService.ts";
+import { makeIsOwnerCheckout } from "./worktreeContainer.ts";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 
 export interface ProjectSetupScriptRunnerResultNoScript {
@@ -287,6 +288,7 @@ function wrapCommandForCompletion(
 /** @public */
 export const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
+  const isOwnerCheckout = yield* makeIsOwnerCheckout;
   const threads = yield* ProjectionStore.ProjectionStoreV2;
   const terminalManager = yield* TerminalManager.TerminalManager;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
@@ -537,6 +539,12 @@ export const make = Effect.gen(function* () {
     const script =
       trigger === "settle" ? settleProjectScript(scripts) : setupProjectScript(scripts);
     if (!script) {
+      return {
+        status: "no-script",
+      } as const;
+    }
+    // A container's checkouts that T3 Code did not create are its owner's, as any project folder is.
+    if (yield* isOwnerCheckout(project.workspaceRoot, input.worktreePath)) {
       return {
         status: "no-script",
       } as const;

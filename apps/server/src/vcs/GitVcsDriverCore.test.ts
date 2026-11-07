@@ -1016,6 +1016,47 @@ it.effect("hands a worktree created ahead to the next thread, or deletes it", ()
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
 
+it.effect("removes only the worktrees it created in a bare-repository container", () =>
+  Effect.gen(function* () {
+    const source = yield* makeTmpDir();
+    const { initialBranch: refName } = yield* initRepoWithCommit(source);
+    const cwd = yield* makeTmpDir("git-container-");
+    yield* git(source, ["clone", "--bare", "--", source, `${cwd}/.bare`]);
+    yield* writeTextFile(cwd, ".git", "gitdir: ./.bare\n");
+    const ownerCheckout = `${cwd}/${refName}`;
+    yield* git(cwd, ["worktree", "add", "--", ownerCheckout, refName]);
+    yield* writeTextFile(ownerCheckout, "notes.txt", "mine\n");
+    const driver = yield* GitVcsDriver.GitVcsDriver;
+    const options = { worktreesDirectory: yield* makeTmpDir() };
+    const remove = (path: string) => driver.removeWorktree({ cwd, path, force: true });
+
+    const { worktree: created } = yield* driver.createWorktree(
+      { cwd, path: null, refName, newRefName: "feat/task" },
+      options,
+    );
+    const ready = yield* Deferred.make<string>();
+    const ahead = yield* driver
+      .createWorktree(
+        { cwd, refName, path: null, ahead: true },
+        { ...options, progress: { onWorktreeClaimed: (path) => Deferred.succeed(ready, path) } },
+      )
+      .pipe(Effect.forkChild);
+    yield* Deferred.await(ready);
+    const { worktree: moved } = yield* driver.createWorktree(
+      { cwd, path: null, refName, newRefName: "feat/typed" },
+      options,
+    );
+    yield* Fiber.join(ahead);
+    assert.deepEqual([created.path, moved.path], [`${cwd}/task`, `${cwd}/typed`]);
+
+    assert.isTrue(Result.isFailure(yield* Effect.result(remove(ownerCheckout))));
+    yield* remove(created.path);
+    yield* remove(moved.path);
+    assert.equal(NodeFS.readFileSync(`${ownerCheckout}/notes.txt`, "utf8"), "mine\n");
+    assert.isFalse(NodeFS.existsSync(created.path) || NodeFS.existsSync(moved.path));
+  }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);
+
 it.effect("starts a worktree from a branch that shares its name with a tag", () =>
   Effect.scoped(
     Effect.gen(function* () {

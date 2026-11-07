@@ -71,6 +71,7 @@ import { isFilesystemRoot, managedWorktreesDirectories } from "./worktreesDirect
 import * as CheckpointCaptureIndex from "./vcs/checkpointCaptureIndex.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import { isNonRepositoryGitStderr } from "./vcs/GitVcsDriverCore.ts";
+import { makeIsBareWorktreeContainer, makeIsOwnerCheckout } from "./project/worktreeContainer.ts";
 import {
   isLinkedWorktree,
   linkedAdminDir,
@@ -392,6 +393,8 @@ const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const taskFolders = yield* TaskFolders.TaskFolders;
+  const isBareWorktreeContainer = yield* makeIsBareWorktreeContainer;
+  const isOwnerCheckout = yield* makeIsOwnerCheckout;
   const orphanSizes = new Map<string, number | null>();
 
   const platform = yield* HostProcess.Platform;
@@ -1767,12 +1770,15 @@ const make = Effect.gen(function* () {
       const realParent = yield* fs.realPath(path.dirname(worktreePath));
       if (realPath !== path.join(realParent, path.basename(worktreePath)))
         return "worktree is a symbolic link";
-      if (!roots.some((root) => inside(root, realPath)))
+      // A container's checkouts are its children, whatever the roots: only marked ones are T3 Code's.
+      const container = yield* isBareWorktreeContainer(realParent);
+      if (!container && !roots.some((root) => inside(root, realPath)))
         return "outside the managed worktree folder";
       const linked = yield* isLinkedWorktree(worktreePath).pipe(
         Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(false)),
       );
       if (!linked) return "not a linked worktree";
+      if (yield* isOwnerCheckout(realParent, realPath)) return "not created by T3 Code";
       return null;
     });
     // The project checkout passed the rule at `projectHead`; any other checkout's commits must

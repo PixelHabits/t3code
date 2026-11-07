@@ -80,6 +80,15 @@ const make = Effect.gen(function* () {
   // The administrator's limit, fixed for the server's life as it is where turns start.
   const maxRuntimeMode = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
 
+  // A bare container's project-folder threads work in its default worktree, which no handoff made.
+  const projectFolderOf = (projectRoot: string) =>
+    gitWorkflow
+      .projectFolderCheckout(projectRoot)
+      .pipe(
+        Effect.catchTags({ ContainerDefaultWorktreeMissingError: () => Effect.succeed(null) }),
+        asOperationFailed("Unable to read the project's default checkout"),
+      );
+
   // Serialize handoffs per thread to avoid creating two worktrees and orphaning one.
   const handoffThreadsInFlight = new Set<string>();
 
@@ -169,8 +178,11 @@ const make = Effect.gen(function* () {
       );
 
     const projection = yield* loadThread(scope);
-    if (projection.thread.worktreePath !== null) {
-      return yield* alreadyInWorktree(projection.thread.worktreePath);
+    const project = yield* loadProject(scope, projection.thread.projectId);
+    const projectFolder = yield* projectFolderOf(project.workspaceRoot);
+    const startWorktreePath = projection.thread.worktreePath;
+    if (startWorktreePath !== null && startWorktreePath !== projectFolder?.worktreePath) {
+      return yield* alreadyInWorktree(startWorktreePath);
     }
     if (projection.thread.archivedAt !== null) {
       return yield* failure(
@@ -179,7 +191,6 @@ const make = Effect.gen(function* () {
       );
     }
 
-    const project = yield* loadProject(scope, projection.thread.projectId);
     const projectCwd = project.workspaceRoot;
     // The agent asks, so its thread's modes decide what of the project's own code runs for it:
     // as they are when each piece is about to run, since the fetch in between can take a while.
@@ -253,7 +264,7 @@ const make = Effect.gen(function* () {
       baseRef = "HEAD";
     } else if (baseRef === undefined) {
       const currentBranch = yield* gitWorkflow
-        .currentBranch(projectCwd)
+        .currentBranch(projectFolder?.worktreePath ?? projectCwd)
         .pipe(asOperationFailed("Unable to read the current branch"));
       if (currentBranch === null) {
         return yield* failure(
@@ -388,7 +399,10 @@ const make = Effect.gen(function* () {
         const recheckAndBind = Effect.gen(function* () {
           // A concurrent UI binding may have landed during git work; do not orphan a second worktree.
           const recheck = yield* loadThread(scope);
-          if (recheck.thread.worktreePath !== null) {
+          if (
+            recheck.thread.worktreePath !== null &&
+            recheck.thread.worktreePath !== startWorktreePath
+          ) {
             return yield* alreadyInWorktree(recheck.thread.worktreePath);
           }
           if (recheck.thread.archivedAt !== null) {
@@ -404,7 +418,7 @@ const make = Effect.gen(function* () {
               threadId: scope.thread.threadId,
               branch: worktree.refName,
               worktreePath,
-              expectedWorktreePath: null,
+              expectedWorktreePath: startWorktreePath,
               // Binding detaches the session and ends the caller; a later send could lose the race.
               ...(resumeRunId === null
                 ? {}
@@ -540,6 +554,7 @@ const make = Effect.gen(function* () {
       const scope = yield* requireThreadScope(callerScope);
       const projection = yield* loadThread(scope);
       const project = yield* loadProject(scope, projection.thread.projectId);
+      const projectFolder = yield* projectFolderOf(project.workspaceRoot);
 
       const defaultStartFromOrigin = yield* readDefaultStartFromOrigin(project.id);
       const { worktreePath, branch: recordedBranch } = projection.thread;
@@ -558,7 +573,7 @@ const make = Effect.gen(function* () {
       }
 
       const result: WorktreeMcpStatusResult = {
-        attached: worktreePath !== null,
+        attached: worktreePath !== null && worktreePath !== projectFolder?.worktreePath,
         worktreePath,
         branch: checkedOutBranch ?? recordedBranch,
         projectWorkspaceRoot: project.workspaceRoot,

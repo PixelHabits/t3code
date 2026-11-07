@@ -37,6 +37,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as ProjectEnrichmentService from "./ProjectEnrichmentService.ts";
 import * as ProjectFaviconResolver from "./ProjectFaviconResolver.ts";
@@ -105,6 +106,7 @@ const makeHarness = Effect.fn(function* (options: {
   readonly opening?: Deferred.Deferred<void>;
   readonly previousSessionHistory?: string;
   readonly shell?: string;
+  readonly containerCheckout?: "main" | "feature";
 }) {
   const layerNode = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
   const nodeContext = yield* Layer.build(layerNode);
@@ -113,8 +115,37 @@ const makeHarness = Effect.fn(function* (options: {
   const tempRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-setup-runner-" });
   const logsDir = path.join(tempRoot, "logs");
   const projectRoot = path.join(tempRoot, "repo");
-  const worktreePath = path.join(projectRoot, ".t3", "worktrees", "feature");
-  yield* fs.makeDirectory(worktreePath, { recursive: true });
+  const worktreePath = options.containerCheckout
+    ? path.join(projectRoot, options.containerCheckout)
+    : path.join(projectRoot, ".t3", "worktrees", "feature");
+  const layerConfig = ServerConfig.layerTest(projectRoot, {
+    prefix: "t3-setup-runner-config-",
+  }).pipe(Layer.provide(layerNode));
+  if (options.containerCheckout) {
+    const layerGit = GitVcsDriver.layer.pipe(Layer.provide(layerConfig), Layer.provide(layerNode));
+    const driver = Context.get(yield* Layer.build(layerGit), GitVcsDriver.GitVcsDriver);
+    const git = (cwd: string, ...args: ReadonlyArray<string>) =>
+      driver.execute({ operation: "setup-runner-test", cwd, args });
+    const source = path.join(tempRoot, "source");
+    yield* fs.makeDirectory(source);
+    yield* git(source, "init", "-b", "main");
+    yield* git(source, "config", "user.email", "setup@example.test");
+    yield* git(source, "config", "user.name", "Setup");
+    yield* git(source, "commit", "--allow-empty", "-m", "initial");
+    yield* git(source, "clone", "--bare", "--", source, path.join(projectRoot, ".bare"));
+    yield* fs.writeFileString(path.join(projectRoot, ".git"), "gitdir: ./.bare\n");
+    const main = path.join(projectRoot, "main");
+    yield* git(projectRoot, "worktree", "add", "--", main, "main");
+    yield* git(main, "switch", "-c", "topic");
+    yield* driver.createWorktree({
+      cwd: projectRoot,
+      path: null,
+      refName: "main",
+      newRefName: "feature",
+    });
+  } else {
+    yield* fs.makeDirectory(worktreePath, { recursive: true });
+  }
 
   const listeners = new Set<(event: TerminalEvent) => Effect.Effect<void>>();
   const openedSessions: TerminalSessionSnapshot[] = [];
@@ -218,9 +249,6 @@ const makeHarness = Effect.fn(function* (options: {
   const layerDatabase = SqlitePersistence.layerMemory;
   const layerSettings = ServerSettings.layerTest();
   const layerWorkspacePaths = WorkspacePaths.layer.pipe(Layer.provide(NodeServices.layer));
-  const layerConfig = ServerConfig.layerTest(projectRoot, {
-    prefix: "t3-setup-runner-config-",
-  }).pipe(Layer.provide(layerNode));
   const layerProjectionStore = ProjectionStore.layer.pipe(
     Layer.provide(NodeCrypto.layerDigest),
     Layer.provide(layerDatabase),
@@ -383,6 +411,19 @@ describe("ProjectSetupScriptRunner", () => {
       expect(submitted).toContain("$global:LASTEXITCODE");
       expect(submitted).not.toContain("\x1b[200~");
     }),
+  );
+
+  it.effect.each([
+    { containerCheckout: "main", madeBy: "its owner", status: "no-script" },
+    { containerCheckout: "feature", madeBy: "T3 Code", status: "started" },
+  ] as const)(
+    "a project script in a bare container's checkout made by $madeBy: $status",
+    ({ containerCheckout, status }) =>
+      Effect.gen(function* () {
+        const { start, processes } = yield* makeHarness({ containerCheckout });
+        expect(yield* start).toMatchObject({ status });
+        expect(processes).toHaveLength(status === "started" ? 1 : 0);
+      }),
   );
 
   it.effect("replaces a surviving setup shell and types only once the line editor starts", () =>

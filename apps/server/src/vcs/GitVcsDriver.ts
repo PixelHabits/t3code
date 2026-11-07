@@ -57,7 +57,10 @@ import {
 import { isMissingExecutable } from "@t3tools/source-control-core/server/discovery";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { quoteGitPatchPath, unquoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
-import { parseGitfileTarget } from "../project/worktreeContainer.ts";
+import {
+  type ContainerDefaultWorktreeMissingError,
+  parseGitfileTarget,
+} from "../project/worktreeContainer.ts";
 import {
   makeGitVcsDriverCore,
   PATCH_RENDER_PREFIX_ARGS,
@@ -189,7 +192,7 @@ export interface CreateWorktreeProgress {
    */
   readonly onWorktreeClaimed?: (path: string) => Effect.Effect<void, never>;
   /** Runs uninterruptibly once this call has made the new branch, before the checkout starts. */
-  readonly onBranchCreated?: () => Effect.Effect<void, never>;
+  readonly onBranchCreated?: (branch: string) => Effect.Effect<void, never>;
   readonly onCheckoutProgress?: (input: {
     percent: number;
     completed: number;
@@ -213,6 +216,8 @@ export interface CreateWorktreeOptions {
   readonly worktreesDirectory?: string;
   /** Clone the checkout from the macOS worktree checkout cache. */
   readonly fastCheckout?: boolean;
+  /** In a bare container, `newRefName` gets a free suffix when another branch has the name. */
+  readonly suffixTakenBranch?: boolean;
   /** From `prepareWorktreeCheckout`; its scope must stay open until the worktree exists. */
   readonly preparedCheckout?: PreparedCheckout | undefined;
   /**
@@ -681,6 +686,16 @@ export class GitVcsDriver extends Context.Service<
       cwd: string,
       worktree: string,
     ) => Effect.Effect<string | null, GitCommandError>;
+    /**
+     * Where the threads of the project at `cwd` work without a worktree of their own: null for that
+     * folder itself, or in a bare container, its owner's checkout of the repository's HEAD branch.
+     */
+    readonly projectFolderCheckout: (
+      cwd: string,
+    ) => Effect.Effect<
+      { readonly worktreePath: string; readonly branch: string } | null,
+      GitCommandError | ContainerDefaultWorktreeMissingError
+    >;
     readonly deleteLocalBranch: (
       input: GitDeleteLocalBranchInput,
     ) => Effect.Effect<void, GitCommandError>;

@@ -10,7 +10,11 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Stream from "effect/Stream";
 
-import { parseGitfileTarget } from "../project/worktreeContainer.ts";
+import {
+  CREATED_WORKTREE_MARKER,
+  makeIsBareWorktreeContainer,
+  parseGitfileTarget,
+} from "../project/worktreeContainer.ts";
 import type * as GitVcsDriver from "./GitVcsDriver.ts";
 
 const INDEX_LIST_MAX_BYTES = 64 * 1024 * 1024;
@@ -356,6 +360,20 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
   );
   if (!pointsBack || !(yield* samePath(path.dirname(adminDir), path.join(commonDir, "worktrees"))))
     return yield* notAWorktree;
+  // A bare container's other children are its owner's checkouts.
+  const isBareWorktreeContainer = yield* makeIsBareWorktreeContainer;
+  if (
+    (yield* isBareWorktreeContainer(path.dirname(worktreePath))) &&
+    !(yield* fileSystem
+      .exists(path.join(adminDir, CREATED_WORKTREE_MARKER))
+      .pipe(Effect.orElseSucceed(() => false)))
+  )
+    return yield* new GitCommandError({
+      operation: input.operation,
+      command: "git worktree remove",
+      cwd: input.cwd,
+      detail: `T3 Code did not create '${worktreePath}', so it leaves that checkout in place.`,
+    });
   // Git counts the file's existence as a lock. T3 passes at most one
   // `--force`, which never removes a locked worktree. Anything but a
   // confirmed absence refuses.

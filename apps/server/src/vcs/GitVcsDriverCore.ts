@@ -88,6 +88,11 @@ import {
 } from "./worktreeRemoval.ts";
 import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
 import {
+  ContainerDefaultWorktreeMissingError,
+  CREATED_WORKTREE_MARKER,
+  makeIsBareWorktreeContainer,
+} from "../project/worktreeContainer.ts";
+import {
   parseRemoteNames,
   parseRemoteNamesInGitOrder,
   parseRemoteRefWithRemoteNames,
@@ -1682,6 +1687,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   const commandSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const { stateDir, worktreesDir, worktreeCheckoutCacheDir } = yield* ServerConfig.ServerConfig;
   const isServerInternalPath = yield* makeIsServerInternalPath;
+  const isBareWorktreeContainer = yield* makeIsBareWorktreeContainer;
   const digest = yield* Digest.Digest;
   const random = yield* SecureRandom.SecureRandom;
   const hostPlatform = yield* HostProcess.Platform;
@@ -11113,6 +11119,20 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     );
   });
 
+  // In a bare container, T3 Code removes only the children it marked. One it could not mark stays.
+  const markCreated = Effect.fn("markCreated")(function* (worktreePath: string) {
+    if (!(yield* isBareWorktreeContainer(path.dirname(worktreePath)))) return;
+    yield* linkedAdminDir(worktreePath).pipe(
+      Effect.flatMap(Effect.fromOption),
+      Effect.flatMap((admin) =>
+        fileSystem.writeFileString(path.join(admin, CREATED_WORKTREE_MARKER), ""),
+      ),
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+      Effect.ignore({ log: true }),
+    );
+  });
+
   // Git writes the lock reason during registration, before checkout or user hooks can run.
   const releaseWorktreeRegistration = Effect.fn("releaseWorktreeRegistration")(function* (
     cwd: string,
@@ -11130,7 +11150,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         "--",
         registered,
       ]);
-      if (remove) yield* removeWorktree({ cwd, path: registered, force: true });
+      if (remove) {
+        // The lock reason proves T3 Code made it.
+        yield* markCreated(registered);
+        yield* removeWorktree({ cwd, path: registered, force: true });
+      }
     }
   });
 
@@ -11393,6 +11417,30 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     return line?.slice(ref.length + 1) ?? "";
   });
 
+  const projectFolderCheckout: GitVcsDriver.GitVcsDriver["Service"]["projectFolderCheckout"] =
+    Effect.fn("GitVcsDriver.projectFolderCheckout")(function* (cwd) {
+      if (!(yield* isBareWorktreeContainer(cwd))) return null;
+      const operation = "GitVcsDriver.projectFolderCheckout";
+      const branch = yield* readCurrentBranch(operation, cwd);
+      const worktreePath = branch === null ? null : yield* readBranchWorktree(cwd, branch);
+      if (branch === null || worktreePath === null)
+        return yield* new GitCommandError({
+          operation,
+          command: "git",
+          cwd,
+          detail: "Git could not say which worktree has the default branch checked out.",
+        });
+      // Git names a removed worktree until it is pruned, and `.bare` when no worktree has the branch.
+      if (
+        worktreePath === "" ||
+        !(yield* fileSystem
+          .exists(path.join(worktreePath, ".git"))
+          .pipe(Effect.orElseSucceed(() => false)))
+      )
+        return yield* new ContainerDefaultWorktreeMissingError({ container: cwd, branch });
+      return { worktreePath, branch };
+    });
+
   // Keep ownership outside the checkout so it never appears in status or collides with a tracked file.
   const earlyWorktreeMarker = (folder: string) =>
     linkedAdminDir(folder).pipe(
@@ -11410,6 +11458,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     used: Deferred.makeUnsafe<void>(),
   });
   const earlyWorktrees = new Map<string, ReturnType<typeof makeEarlyWorktree>>();
+
+  // A bare container keeps its worktrees as its children, named after the branch's last segment.
+  const containerWorktreePath = (container: string, branch: string) =>
+    path.join(path.resolve(container), branch.slice(branch.lastIndexOf("/") + 1));
 
   const createWorktree = Effect.fn("createWorktree")(function* (
     input: VcsCreateWorktreeInput,
@@ -11444,6 +11496,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const targetBranch = input.newRefName ?? input.refName;
     const resolveWorktreePath = Effect.gen(function* () {
       if (input.path != null) return input.path;
+      if (yield* isBareWorktreeContainer(input.cwd))
+        return containerWorktreePath(input.cwd, targetBranch);
       // Resolve sub/.. before taking the basename.
       const repoName = path.basename(path.resolve(input.cwd));
       const parentDir = resolveWorktreesDirectory(
@@ -11546,7 +11600,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                 createdBranch = true;
               }),
             ),
-            Effect.andThen(progress?.onBranchCreated?.() ?? Effect.void),
+            Effect.andThen(progress?.onBranchCreated?.(newRefName) ?? Effect.void),
             Effect.uninterruptible,
           );
         }
@@ -11581,6 +11635,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                 Effect.isSuccess,
               );
               if (!moved) return false;
+              yield* markCreated(worktreePath);
               yield* Deferred.succeed(early.used, undefined);
               const target = { cwd: input.cwd, path: worktreePath, force: true };
               const remove = removeWorktree(target).pipe(Effect.ignore);
@@ -11679,6 +11734,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                 )
             : stockCheckout.pipe(Effect.as(null))
         ).pipe(
+          Effect.tap(markCreated(worktreePath)),
           Effect.tap(sparseCheckout),
           Effect.tap(
             fastCheckout
@@ -11782,6 +11838,24 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       },
     };
   });
+
+  // Branches that share a last segment want the same folder, and parallel launches often generate
+  // the same name, so a container picks both while holding the folder's lock.
+  const createContainerWorktree = (
+    input: VcsCreateWorktreeInput,
+    options: GitVcsDriver.CreateWorktreeOptions | undefined,
+    resolveCommonDir: ReturnType<typeof readGitCommonDir>,
+  ) =>
+    withWorktreeCreationLock(
+      containerWorktreePath(input.cwd, input.newRefName ?? input.refName),
+      Effect.gen(function* () {
+        const newRefName =
+          input.newRefName !== undefined && options?.suffixTakenBranch === true
+            ? yield* resolveAvailableBranchName(input.cwd, input.newRefName)
+            : input.newRefName;
+        return yield* createWorktree({ ...input, newRefName }, options, resolveCommonDir);
+      }),
+    );
 
   // Removal without force would still drop ignored files and commits that no ref holds.
   const removeIfAbandoned = Effect.fn("GitVcsDriver.removeIfAbandoned")(function* (
@@ -13193,7 +13267,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       const resolveCommonDir = Effect.gen(function* () {
         return (cachedCommonDir ??= yield* readGitCommonDir(input.cwd));
       });
-      return yield* createWorktree(input, options, resolveCommonDir).pipe(
+      const create =
+        input.path == null && (yield* isBareWorktreeContainer(input.cwd))
+          ? createContainerWorktree
+          : createWorktree;
+      return yield* create(input, options, resolveCommonDir).pipe(
         Effect.ensuring(invalidateWorktreeCreationCaches(input.cwd, resolveCommonDir)),
       );
     }),
@@ -13278,5 +13356,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     listLocalBranchNames,
     listWorktreePaths,
     findWorktreePath,
+    projectFolderCheckout,
   });
 });

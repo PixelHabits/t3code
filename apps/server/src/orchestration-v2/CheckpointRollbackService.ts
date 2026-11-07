@@ -23,6 +23,7 @@ import * as Schema from "effect/Schema";
 
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import type * as ServerConfig from "../config.ts";
+import { makeIsOwnerCheckout } from "../project/worktreeContainer.ts";
 import type * as ServerSettings from "../serverSettings.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 import { addSavedCheckout } from "../workspace/restoreMissingWorktree.ts";
@@ -150,6 +151,7 @@ export const layer: Layer.Layer<
     const taskFolders = yield* TaskFolders.TaskFolders;
     const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
     const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
+    const isOwnerCheckout = yield* makeIsOwnerCheckout;
 
     // Merges `from` into `to` by renaming; an entry `to` already has stays as it is there.
     const moveMissingEntries = Effect.fn("orchestrationV2.checkpointRollback.moveMissingEntries")(
@@ -306,6 +308,7 @@ export const layer: Layer.Layer<
         projections,
         projects,
         path,
+        isOwnerCheckout,
       });
       const sharedWorkspace = () =>
         new CheckpointRollbackExecutionError({

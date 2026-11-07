@@ -11,6 +11,7 @@ import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import type * as Path from "effect/Path";
+import type { makeIsOwnerCheckout } from "../project/worktreeContainer.ts";
 import type { ProjectionStoreV2, RestoreIsolationThread } from "./ProjectionStore.ts";
 import type * as ProjectStore from "./ProjectStore.ts";
 
@@ -24,7 +25,7 @@ export const SHARED_WORKSPACE_RESTORE_MESSAGE =
 // Check isolation at admission and rollback; checkpoints restore whole checkouts, which may become shared.
 export const isCheckpointRestoreIsolated = Effect.fn("orchestrationV2.isCheckpointRestoreIsolated")(
   function* (
-    thread: Pick<OrchestrationV2AppThread, "id" | "worktreePath">,
+    thread: Pick<OrchestrationV2AppThread, "id" | "projectId" | "worktreePath">,
     scope: Pick<OrchestrationV2CheckpointScope, "cwd">,
     /** The task folder the thread works in: a file restore reaches its repository worktrees too. */
     taskFolder: Pick<TaskFolder, "repositories"> | null,
@@ -33,9 +34,10 @@ export const isCheckpointRestoreIsolated = Effect.fn("orchestrationV2.isCheckpoi
       readonly projections: ProjectionStoreV2["Service"];
       readonly projects: ProjectStore.ProjectStoreV2["Service"];
       readonly path: Path.Path;
+      readonly isOwnerCheckout: Effect.Success<typeof makeIsOwnerCheckout>;
     },
   ) {
-    const { fileSystem, projections, projects, path } = dependencies;
+    const { fileSystem, projections, projects, path, isOwnerCheckout } = dependencies;
     const contains = (parent: string, child: string) => {
       const relative = path.relative(parent, child);
       return (
@@ -70,7 +72,10 @@ export const isCheckpointRestoreIsolated = Effect.fn("orchestrationV2.isCheckpoi
       });
       const cwd = yield* resolve(scope.cwd);
       const worktreeCwd = yield* resolve(worktreePath);
-      shared = cwd !== worktreeCwd;
+      const project = yield* projects.get(thread.projectId, { includeDeleted: true });
+      shared =
+        cwd !== worktreeCwd ||
+        (Option.isSome(project) && (yield* isOwnerCheckout(project.value.workspaceRoot, cwd)));
       if (!shared) {
         const restored = [
           cwd,

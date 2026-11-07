@@ -11,6 +11,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Predicate from "effect/Predicate";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 
@@ -937,6 +938,55 @@ it.live("a custom generated branch name that is taken gets a free suffix", () =>
       }).pipe(Effect.provide(fixture.layer));
     }),
   ),
+);
+
+it.live(
+  "a bare container keeps its threads in its default checkout or in worktrees beside it",
+  () =>
+    withGitRepo("launch-container-", ({ tmp, repo, git }) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const container = `${tmp}/container`;
+        const command = (cwd: string, args: ReadonlyArray<string>) =>
+          git.execute({ operation: "launch-test", cwd, args });
+        yield* command(repo, ["clone", "--bare", "--", repo, `${container}/.bare`]);
+        yield* fs.writeFileString(`${container}/.git`, "gitdir: ./.bare\n");
+        const fixture = makeLaunchFixture({
+          workspaceRoot: container,
+          generateBranchName: () => Effect.succeed({ branch: "feat/search" }),
+        });
+        yield* Effect.gen(function* () {
+          const launches = yield* ThreadLaunch.ThreadLaunchService;
+          const launch = Effect.fnUntraced(function* (
+            name: string,
+            workspace: ThreadLaunch.ThreadLaunchInput["workspaceStrategy"],
+          ) {
+            yield* launches.checkWorktreeBase({ projectId, workspaceStrategy: workspace });
+            const launched = yield* launches.launch(
+              launchInput({ command: `command:launch:${name}`, message: "Start", workspace }),
+            );
+            const settled = yield* preparationSettled(launched.threadId);
+            assert.equal(settled.runs[0]?.status, "starting", JSON.stringify(settled.turnItems));
+            return `${settled.thread.branch} in ${settled.thread.worktreePath}`;
+          });
+
+          const refused = yield* Effect.flip(launch("no-default", { type: "root" }));
+          assert.include(String(Predicate.hasProperty(refused, "cause") && refused.cause), "main");
+
+          yield* command(container, ["worktree", "add", "--", `${container}/main`, "main"]);
+          assert.equal(yield* launch("root", { type: "root" }), `main in ${container}/main`);
+          const parallel = yield* Effect.forEach(
+            ["first", "second"],
+            (name) => launch(name, { type: "worktree", baseRef: "main" }),
+            { concurrency: "unbounded" },
+          );
+          assert.sameMembers(parallel, [
+            `feat/search in ${container}/search`,
+            `feat/search-1 in ${container}/search-1`,
+          ]);
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+    ),
 );
 
 it.live("refuses a new worktree whose explicit branch already exists", () =>
