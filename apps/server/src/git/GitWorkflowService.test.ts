@@ -7,6 +7,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as FileSystem from "effect/FileSystem";
 
 import * as ServerConfig from "../config.ts";
+import { layerRealGit } from "../orchestration-v2/ProviderTurnStartService.testkit.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as GitManager from "./GitManager.ts";
 import * as GitWorkflowService from "./GitWorkflowService.ts";
@@ -40,7 +41,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowServi
         GitWorkflowService.layer.pipe(
           Layer.provide(
             Layer.mock(VcsDriverRegistry.VcsDriverRegistry)({
-              resolve: () => Effect.succeed({ kind: "git" } as VcsDriverRegistry.VcsDriverHandle),
+              resolve: ({ cwd }) =>
+                Effect.succeed({
+                  kind: "git",
+                  repository: { rootPath: cwd },
+                } as VcsDriverRegistry.VcsDriverHandle),
             }),
           ),
           Layer.provide(Layer.mock(GitManager.GitManager)({})),
@@ -55,5 +60,56 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowServi
         ),
       ),
     ),
+  );
+
+  it.effect("runs only checkout-free commands in a worktree container", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const source = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-container-src-" });
+      const container = yield* fileSystem.realPath(
+        yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-container-" }),
+      );
+      const workflow = yield* GitWorkflowService.GitWorkflowService;
+      const driver = yield* GitVcsDriver.GitVcsDriver;
+      for (const args of [
+        ["init", "-b", "main"],
+        ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "--allow-empty", "-m", "init"],
+        ["branch", "feature/topic"],
+        ["clone", "--bare", "--", source, `${container}/.bare`],
+      ]) {
+        yield* driver.execute({ operation: "test.setupContainer", cwd: source, args });
+      }
+      yield* fileSystem.writeFileString(`${container}/.git`, "gitdir: ./.bare\n");
+
+      const refs = yield* workflow.listRefs({ cwd: container });
+      assert.isTrue(refs.isRepo);
+      assert.deepEqual(refs.refs.map((ref) => ref.name).toSorted(), ["feature/topic", "main"]);
+      yield* workflow.resolveWorktreeBaseRemote({ cwd: container, refName: "main" });
+      assert.deepEqual(yield* workflow.status({ cwd: container }), {
+        isRepo: true,
+        hasPrimaryRemote: true,
+        isDefaultRef: false,
+        refName: null,
+        hasWorkingTreeChanges: false,
+        workingTree: { rootPath: container, files: [], insertions: 0, deletions: 0 },
+        hasUpstream: false,
+        aheadCount: 0,
+        behindCount: 0,
+        aheadOfDefaultCount: 0,
+        pr: null,
+      });
+      assert.isNull(yield* workflow.currentBranch(container));
+
+      const refusals = yield* Effect.all([
+        Effect.flip(workflow.switchRef({ cwd: container, refName: "feature/topic" })),
+        Effect.flip(workflow.createRef({ cwd: container, refName: "stray", switchRef: true })),
+        Effect.flip(workflow.pullCurrentBranch(container)),
+      ]);
+      assert.deepEqual(
+        refusals.map((error) => error.command),
+        ["vcs-route", "vcs-route", "vcs-route"],
+      );
+      assert.notInclude(yield* workflow.listLocalBranchNames(container), "stray");
+    }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
   );
 });

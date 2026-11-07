@@ -512,7 +512,7 @@ const make = Effect.gen(function* () {
       ],
       { concurrency: "unbounded" },
     );
-    if (repositoryRoot === null) {
+    if (repositoryRoot === null && !(yield* git.isBareWorktreeContainer(cwd))) {
       // The registry reports a repository Git cannot read as none; ask Git whether it is one.
       const unusable = yield* checkpointStore.isGitRepository(cwd).pipe(Effect.flip, Effect.option);
       const attributes = { projectId: project.id, projectTitle: project.title, workspaceRoot: cwd };
@@ -728,9 +728,41 @@ const make = Effect.gen(function* () {
         },
       );
 
+      // An exact name stays as asked or goes unused, as a rename to it would fail.
+      const nameBranchFirst = (
+        cwd: string,
+        generatedName: ReturnType<typeof generateBranchNameFor>,
+        temporaryBranch: string,
+      ) =>
+        generatedName.pipe(
+          Effect.flatMap(({ branch: named, exactName }) =>
+            git.resolveAvailableBranchName({ cwd, branch: named }).pipe(
+              Effect.filterOrFail(
+                (available) => !exactName || available === named,
+                () => `A branch named ${named} already exists.`,
+              ),
+            ),
+          ),
+          Effect.catch((error) =>
+            Effect.logWarning("Thread worktree branch naming failed", {
+              commandId: input.commandId,
+              threadId,
+              cause: error,
+            }).pipe(
+              Effect.andThen(
+                runId === null
+                  ? Effect.void
+                  : recordBranchRenameFailure(threadId, runId, temporaryBranch, Cause.fail(error)),
+              ),
+              Effect.as(temporaryBranch),
+            ),
+          ),
+        );
+
       const requestedBranch = input.workspaceStrategy.branch;
       const generatedTemporaryBranch =
         input.workspaceStrategy.type === "worktree" && requestedBranch === undefined;
+      let containerWorktree = false;
       let branch: string | null;
       if (generatedTemporaryBranch) {
         const uuid = yield* randomUuidV4;
@@ -865,6 +897,22 @@ const make = Effect.gen(function* () {
               break;
             }
           }
+        }
+        // A container worktree's folder comes from its branch, so the branch is named before checkout.
+        if (
+          branch !== null &&
+          (generatedTemporaryBranch || isTemporaryWorktreeBranch(branch)) &&
+          (yield* git.isBareWorktreeContainer(project.workspaceRoot))
+        ) {
+          containerWorktree = true;
+          if (initialMessage !== undefined)
+            branch = yield* nameBranchFirst(
+              project.workspaceRoot,
+              branchName === null
+                ? generateBranchNameFor(project.workspaceRoot, initialMessage)
+                : Fiber.join(branchName),
+              branch,
+            );
         }
         yield* setupTracker.stageStatus(threadId, "checkout", "running");
         // Set when a repository the project only contains could not get its worktree.
@@ -1021,6 +1069,7 @@ const make = Effect.gen(function* () {
 
       if (
         reused === undefined &&
+        !containerWorktree &&
         worktreePath !== null &&
         branch !== null &&
         initialMessage !== undefined &&

@@ -64,6 +64,7 @@ import {
   WORKSPACE_GIT_HARDENED_CONFIG_ARGS,
 } from "./VcsProcess.ts";
 import { makeWorktreeCheckoutCache } from "./worktreeCheckoutCache.ts";
+import { CREATED_WORKTREE_MARKER, makeIsBareWorktreeContainer } from "./bareWorktreeContainer.ts";
 import { removeLinkedWorktree, WORKTREE_REMOVE_TIMEOUT_MS } from "./worktreeRemoval.ts";
 import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
 import {
@@ -1277,6 +1278,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   const commandSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const { stateDir, worktreesDir, worktreeCheckoutCacheDir } = yield* ServerConfig.ServerConfig;
   const isServerInternalPath = yield* makeIsServerInternalPath;
+  const isBareWorktreeContainer = yield* makeIsBareWorktreeContainer;
   const digest = yield* Digest.Digest;
   const random = yield* SecureRandom.SecureRandom;
   const hostPlatform = yield* HostProcess.Platform;
@@ -8888,6 +8890,25 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const targetBranch = input.newRefName ?? input.refName;
     const resolveWorktreePath = Effect.gen(function* () {
       if (input.path != null) return input.path;
+      if (yield* isBareWorktreeContainer(input.cwd)) {
+        const container = path.resolve(input.cwd);
+        let folder = targetBranch.slice(targetBranch.lastIndexOf("/") + 1);
+        // Leave room for files beneath the worktree on Windows, regardless of branch length.
+        if (folder.length > 40) {
+          // Avoid splitting a surrogate pair, which Git would list back as a different path.
+          const prefix = folder.slice(0, 23).replace(/[\uD800-\uDBFF]$/, "");
+          folder = `${prefix}-${(yield* sha256Hex(targetBranch)).slice(0, 16)}`;
+        }
+        let candidate = path.join(container, folder);
+        for (
+          let suffix = 1;
+          yield* fileSystem.exists(candidate).pipe(Effect.orElseSucceed(() => false));
+          suffix += 1
+        ) {
+          candidate = path.join(container, `${folder}-${suffix}`);
+        }
+        return candidate;
+      }
       // Resolve sub/.. before taking the basename.
       const repoName = path.basename(path.resolve(input.cwd));
       const parentDir = resolveWorktreesDirectory(
@@ -9108,6 +9129,26 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           : Effect.void,
       ),
     );
+
+    if (yield* isBareWorktreeContainer(path.dirname(worktreePath))) {
+      const gitDir = yield* runGitStdout("GitVcsDriver.createWorktree.markCreated", worktreePath, [
+        "rev-parse",
+        "--absolute-git-dir",
+      ]);
+      const marker = path.join(gitDir.replace(/\n$/, ""), CREATED_WORKTREE_MARKER);
+      yield* fileSystem.writeFileString(marker, "").pipe(
+        Effect.mapError(
+          (cause) =>
+            new GitCommandError({
+              operation: "GitVcsDriver.createWorktree.markCreated",
+              command: "write marker",
+              cwd: input.cwd,
+              detail: `Could not write ${marker}.`,
+              cause,
+            }),
+        ),
+      );
+    }
 
     yield* updateWorktreeSubmodules(worktreePath, options);
 
@@ -10238,6 +10279,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     renameBranch: Effect.fnUntraced(function* (input) {
       return yield* withListRefsInvalidation(input.cwd, renameBranch(input));
     }),
+    resolveAvailableBranchName,
     createRef: Effect.fnUntraced(function* (input) {
       return yield* withListRefsInvalidation(input.cwd, createRef(input));
     }),

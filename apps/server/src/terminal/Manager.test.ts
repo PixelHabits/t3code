@@ -53,6 +53,7 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
+import * as T3ProjectFileLoader from "../project/T3ProjectFileLoader.ts";
 import * as TerminalManager from "./Manager.ts";
 import * as GitManager from "../git/GitManager.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
@@ -1463,6 +1464,7 @@ it.layer(
                 getThreadShell: () => Effect.succeed(null),
               }),
               ServerSettings.layerTest(),
+              T3ProjectFileLoader.layer,
             ),
           ),
         );

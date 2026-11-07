@@ -331,6 +331,38 @@ it.effect(
     }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("recreates a missing worktree directly inside the project's own worktree container", () =>
+  Effect.gen(function* () {
+    const { fs, path, baseDir, git, workspaceRoot, restore, thread } = yield* fixture;
+    const makeContainer = Effect.fn("WorktreeRecovery.makeContainer")(function* (name: string) {
+      const container = path.join(baseDir, name);
+      yield* git(baseDir, ["init", "--bare", "-b", "main", path.join(container, ".bare")]);
+      yield* fs.writeFileString(path.join(container, ".git"), "gitdir: ./.bare\n");
+      yield* git(workspaceRoot, ["push", path.join(container, ".bare"), "main:feature/restore"]);
+      return container;
+    });
+    const container = yield* makeContainer("container");
+    const containerProjectId = yield* registerProject(container);
+    const elsewhere = yield* makeContainer("elsewhere");
+    yield* fs.writeFileString(
+      path.join(elsewhere, ".git"),
+      `gitdir: ${path.join(workspaceRoot, ".git")}\n`,
+    );
+    const elsewhereProjectId = yield* registerProject(elsewhere);
+    for (const [projectId, worktreePath] of [
+      [thread.projectId, path.join(container, "other-project")],
+      [containerProjectId, path.join(container, "restore", "nested")],
+      [elsewhereProjectId, path.join(elsewhere, "restore")],
+    ] as const) {
+      yield* restore.restore({ ...thread, projectId, worktreePath });
+      assert.isFalse(yield* fs.exists(worktreePath), worktreePath);
+    }
+    const worktreePath = path.join(container, "restore");
+    yield* restore.restore({ ...thread, projectId: containerProjectId, worktreePath });
+    assert.equal(yield* git(worktreePath, ["branch", "--show-current"]), thread.branch);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("recreates missing Scratch folders only in the Scratch root", () =>
   Effect.gen(function* () {
     const { fs, path, baseDir, workspaceRoot, restore, thread } = yield* fixture;
