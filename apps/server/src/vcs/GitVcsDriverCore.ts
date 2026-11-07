@@ -71,6 +71,10 @@ import { makeWorktreeCheckoutCache } from "./worktreeCheckoutCache.ts";
 import { removeLinkedWorktree, WORKTREE_REMOVE_TIMEOUT_MS } from "./worktreeRemoval.ts";
 import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
 import {
+  CREATED_WORKTREE_MARKER,
+  makeIsBareWorktreeContainer,
+} from "../project/worktreeContainer.ts";
+import {
   parseRemoteNames,
   parseRemoteNamesInGitOrder,
   parseRemoteRefWithRemoteNames,
@@ -1404,6 +1408,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   const commandSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const { stateDir, worktreesDir, worktreeCheckoutCacheDir } = yield* ServerConfig.ServerConfig;
   const isServerInternalPath = yield* makeIsServerInternalPath;
+  const isBareWorktreeContainer = yield* makeIsBareWorktreeContainer;
   const digest = yield* Digest.Digest;
   const random = yield* SecureRandom.SecureRandom;
   const hostPlatform = yield* HostProcess.Platform;
@@ -9676,7 +9681,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         "--",
         registered,
       ]);
-      if (remove) yield* removeWorktree({ cwd, path: registered, force: true });
+      if (remove) {
+        // The lock reason shows T3 Code added it, so a bare container lets it go.
+        yield* fileSystem
+          .writeFileString(path.join(adminDir, CREATED_WORKTREE_MARKER), "")
+          .pipe(Effect.ignore);
+        yield* removeWorktree({ cwd, path: registered, force: true });
+      }
     }
   });
 
@@ -9924,6 +9935,29 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     }
   });
 
+  // In a bare container, T3 Code removes only the children it marked, so the mark goes on as soon
+  // as Git has registered the worktree.
+  const markCreated = Effect.fn("markCreated")(function* (worktreePath: string) {
+    if (!(yield* isBareWorktreeContainer(path.dirname(worktreePath)))) return;
+    const gitDir = yield* runGitStdout("GitVcsDriver.createWorktree.markCreated", worktreePath, [
+      "rev-parse",
+      "--absolute-git-dir",
+    ]);
+    const marker = path.join(gitDir.replace(/\n$/, ""), CREATED_WORKTREE_MARKER);
+    yield* fileSystem.writeFileString(marker, "").pipe(
+      Effect.mapError(
+        (cause) =>
+          new GitCommandError({
+            operation: "GitVcsDriver.createWorktree.markCreated",
+            command: "write marker",
+            cwd: worktreePath,
+            detail: `Could not write ${marker}.`,
+            cause,
+          }),
+      ),
+    );
+  });
+
   const createWorktree = Effect.fn("createWorktree")(function* (
     input: VcsCreateWorktreeInput,
     options: GitVcsDriver.CreateWorktreeOptions | undefined,
@@ -9955,8 +9989,17 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       });
     }
     const targetBranch = input.newRefName ?? input.refName;
+    const branchName = input.newRefName ? options?.branchName : undefined;
+    // A bare container keeps its worktrees as its children, named after the branch's last segment.
+    const container =
+      input.path == null && (yield* isBareWorktreeContainer(input.cwd))
+        ? path.resolve(input.cwd)
+        : null;
+    const containerChild = (root: string, branch: string) =>
+      path.join(root, branch.slice(branch.lastIndexOf("/") + 1));
     const resolveWorktreePath = Effect.gen(function* () {
       if (input.path != null) return input.path;
+      if (container !== null) return containerChild(container, branchName?.name ?? targetBranch);
       // Resolve sub/.. before taking the basename.
       const repoName = path.basename(path.resolve(input.cwd));
       const parentDir = resolveWorktreesDirectory(
@@ -9984,7 +10027,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       const basePath = path.join(parentDir, repoName, `${prefix}-${Hex.encode(hash).slice(0, 16)}`);
       return basePath;
     });
-    const newRefName = input.newRefName;
+    let newRefName = input.newRefName;
     // Read sparse patterns before the branch exists so a missing pattern file leaves nothing behind.
     // Older Git still creates worktrees normally, but cannot prove ownership for cancellation.
     const { rawWorktreePath, sparsePatterns, addHelp } = yield* Effect.all(
@@ -10007,7 +10050,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         ? `t3-create-${yield* random.uuidV4()}`
         : undefined;
 
-    const checkoutRef = newRefName ?? input.refName;
     const progress = options?.progress;
     const onCheckoutProgress = progress?.onCheckoutProgress;
     const checkoutProgressOptions: ExecuteGitOptions = onCheckoutProgress
@@ -10045,8 +10087,18 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     let claimed = false;
     const onWorktreeClaimed = progress?.onWorktreeClaimed;
     const worktreePath = yield* withWorktreeCreationLock(
-      `${yield* resolveCommonDir}\0${targetBranch}`,
+      // A container's children share folders by last segment, so its creations key on the folder.
+      container === null
+        ? `${yield* resolveCommonDir}\0${branchName?.name ?? targetBranch}`
+        : rawWorktreePath,
       Effect.gen(function* () {
+        // Parallel launches often generate the same name; picking it under the lock keeps a
+        // second launch from choosing a name the first is about to take.
+        if (branchName !== undefined) {
+          const available = yield* resolveAvailableBranchName(input.cwd, branchName.name);
+          if (!branchName.exact || available === branchName.name) newRefName = available;
+        }
+        const checkoutRef = newRefName ?? input.refName;
         if (newRefName) {
           // Kept apart from the checkout so the shared-config lock only covers the tracking write.
           yield* createBranchAt(
@@ -10065,7 +10117,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         }
         // Later steps run git inside the worktree, so resolve a relative path the way
         // worktree add does.
-        let worktreePath = path.resolve(input.cwd, rawWorktreePath);
+        let worktreePath = path.resolve(
+          input.cwd,
+          container === null ? rawWorktreePath : containerChild(container, checkoutRef),
+        );
         if (input.path == null) {
           // The name is stable per branch, so a folder left by an earlier worktree must not block it.
           const basePath = worktreePath;
@@ -10148,6 +10203,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
                 .pipe(Effect.flatMap((cloned) => (cloned ? Effect.void : stockCheckout)))
             : stockCheckout
         ).pipe(
+          Effect.andThen(markCreated(worktreePath)),
           Effect.andThen(sparseCheckout),
           Effect.andThen(
             fastCheckout ? checkoutCache.schedule(worktreePath, cacheGeneration) : Effect.void,
@@ -10216,18 +10272,19 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       ),
     );
 
-    if (newRefName && base) {
+    const createdRefName = newRefName;
+    if (createdRefName && base) {
       yield* Effect.gen(function* () {
         yield* writeConfigValue({
           cwd: input.cwd,
-          key: branchBaseConfigKey(newRefName),
+          key: branchBaseConfigKey(createdRefName),
           value: base.branchName,
         });
         if (base.baseRef.startsWith("refs/remotes/")) {
           // The base key names a branch on the host; this one keeps the remote it came from.
           yield* writeConfigValue({
             cwd: input.cwd,
-            key: `branch.${newRefName}.t3-merge-base-ref`,
+            key: `branch.${createdRefName}.t3-merge-base-ref`,
             value: base.baseRef,
           });
         }
@@ -10242,7 +10299,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     return {
       worktree: {
         path: worktreePath,
-        refName: targetBranch,
+        refName: createdRefName ?? input.refName,
       },
     };
   });

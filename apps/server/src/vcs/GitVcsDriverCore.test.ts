@@ -8859,6 +8859,36 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect("removes only the worktrees it created in a bare-repository container", () =>
+      Effect.gen(function* () {
+        const source = yield* makeTmpDir();
+        const { initialBranch } = yield* initRepoWithCommit(source);
+        const container = yield* makeTmpDir("git-container-");
+        yield* git(source, ["clone", "--bare", "--", source, `${container}/.bare`]);
+        yield* writeTextFile(container, ".git", "gitdir: ./.bare\n");
+        const ownerCheckout = `${container}/${initialBranch}`;
+        yield* git(container, ["worktree", "add", "--", ownerCheckout, initialBranch]);
+        yield* writeTextFile(ownerCheckout, "notes.txt", "mine\n");
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const created = yield* driver.createWorktree({
+          cwd: container,
+          path: null,
+          refName: initialBranch,
+          newRefName: "feat/task",
+        });
+
+        const refused = yield* Effect.result(
+          driver.removeWorktree({ cwd: container, path: ownerCheckout, force: true }),
+        );
+        yield* driver.removeWorktree({ cwd: container, path: created.worktree.path, force: true });
+
+        assert.isTrue(Result.isFailure(refused));
+        assert.equal(NodeFS.readFileSync(`${ownerCheckout}/notes.txt`, "utf8"), "mine\n");
+        assert.equal(created.worktree.path, `${container}/task`);
+        assert.isFalse(NodeFS.existsSync(created.worktree.path));
+      }),
+    );
+
     it.effect("prunes stale registrations when removing an already-gone worktree", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();

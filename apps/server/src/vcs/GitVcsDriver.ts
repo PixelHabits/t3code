@@ -192,6 +192,11 @@ export interface CreateWorktreeOptions {
    * of swapping it in later under index.lock.
    */
   readonly refreshIndexBeforeReturning?: boolean;
+  /**
+   * Names the new branch while holding the creation lock instead of `newRefName`: the first free
+   * variant of `name`, or `name` itself only while free when `exact`. Else `newRefName` stays.
+   */
+  readonly branchName?: { readonly name: string; readonly exact: boolean };
 }
 
 export interface GitCommitProgress {

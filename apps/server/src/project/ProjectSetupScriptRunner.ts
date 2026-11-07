@@ -1,4 +1,10 @@
-import { linkOriginIsFenced, ProjectId, type ProjectScript, ThreadId } from "@t3tools/contracts";
+import {
+  linkOriginIsFenced,
+  ProjectId,
+  type ProjectScript,
+  type T3ProjectFileScript,
+  ThreadId,
+} from "@t3tools/contracts";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import {
   projectScriptRuntimeEnv,
@@ -20,9 +26,12 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as ProjectService from "./ProjectService.ts";
+import * as T3ProjectFileLoader from "./T3ProjectFileLoader.ts";
+import { makeIsBareWorktreeContainer, makeProjectFolderCheckout } from "./worktreeContainer.ts";
 import { cutGraphemes } from "./WorktreeSetupTracker.ts";
 
 export interface ProjectSetupScriptRunnerResultNoScript {
@@ -278,9 +287,39 @@ function wrapCommandForCompletion(
   }
 }
 
+function fileProjectScript(script: T3ProjectFileScript, index: number): ProjectScript {
+  return {
+    id: `t3-json-${index + 1}`,
+    name: script.name,
+    command: script.command,
+    icon: script.icon ?? "play",
+    runOnWorktreeCreate: script.runOnWorktreeCreate ?? false,
+    runOnSettle: script.runOnSettle ?? false,
+    ...(script.async === undefined ? {} : { async: script.async }),
+  };
+}
+
 /** @public */
 export const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
+  const projectFiles = yield* T3ProjectFileLoader.T3ProjectFileLoader;
+  const isBareWorktreeContainer = yield* makeIsBareWorktreeContainer;
+  const projectFolderCheckout = yield* makeProjectFolderCheckout.pipe(
+    Effect.provide(ProcessRunner.layer),
+  );
+  // A worktree container has no t3.json: each checkout carries its own branch's scripts, except the
+  // default one, where project-folder threads work.
+  const containerCheckoutScripts = Effect.fn("ProjectSetupScriptRunner.containerCheckoutScripts")(
+    function* (container: string, worktreePath: string) {
+      const projectFolder = yield* projectFolderCheckout(container).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      if (projectFolder?.worktreePath === worktreePath) return [];
+      return (Option.getOrUndefined(yield* projectFiles.load(worktreePath))?.scripts ?? []).map(
+        fileProjectScript,
+      );
+    },
+  );
   const threads = yield* ProjectionStore.ProjectionStoreV2;
   const terminalManager = yield* TerminalManager.TerminalManager;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
@@ -527,7 +566,9 @@ export const make = Effect.gen(function* () {
       ),
     );
     const trigger = input.trigger ?? "setup";
-    const scripts = resolveProjectScripts(settings, project);
+    const scripts = (yield* isBareWorktreeContainer(project.workspaceRoot))
+      ? yield* containerCheckoutScripts(project.workspaceRoot, input.worktreePath)
+      : resolveProjectScripts(settings, project);
     const script =
       trigger === "settle" ? settleProjectScript(scripts) : setupProjectScript(scripts);
     if (!script) {

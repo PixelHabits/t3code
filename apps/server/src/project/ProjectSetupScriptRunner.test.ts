@@ -280,6 +280,7 @@ const makeHarness = Effect.fn(function* (options: {
           layerProjectionStore,
           layerSettings,
           layerNode,
+          T3ProjectFileLoader.layer.pipe(Layer.provide(NodeServices.layer)),
         ),
       ),
     ),

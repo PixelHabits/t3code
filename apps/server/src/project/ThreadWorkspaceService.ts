@@ -23,9 +23,11 @@ import {
 } from "../orchestration-v2/Orchestrator.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ProcessRunner from "../processRunner.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ManagedProjectFolders from "./ManagedProjectFolders.ts";
 import * as ProjectService from "./ProjectService.ts";
+import { makeProjectFolderCheckout } from "./worktreeContainer.ts";
 
 export class ThreadWorkspaceError extends Schema.TaggedError<ThreadWorkspaceError>()(
   "ThreadWorkspaceError",
@@ -83,6 +85,9 @@ const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const realPath = (folder: string) =>
     fileSystem.realPath(folder).pipe(Effect.orElseSucceed(() => folder));
+  const projectFolderCheckout = yield* makeProjectFolderCheckout.pipe(
+    Effect.provide(ProcessRunner.layer),
+  );
 
   const fail = (reason: string) => (cause: unknown) => new ThreadWorkspaceError({ reason, cause });
 
@@ -360,6 +365,12 @@ const make = Effect.gen(function* () {
             ),
             Effect.mapError(fail("Could not create a No project folder.")),
           );
+      } else {
+        // A bare container's project-folder threads work in its default worktree.
+        worktreePath = yield* projectFolderCheckout(project.workspaceRoot).pipe(
+          Effect.map((checkout) => checkout?.worktreePath ?? null),
+          Effect.mapError((cause) => new ThreadWorkspaceError({ reason: cause.message, cause })),
+        );
       }
       const commandId = CommandId.make(`thread-workspace-move:${yield* randomId}`);
       yield* Effect.uninterruptible(

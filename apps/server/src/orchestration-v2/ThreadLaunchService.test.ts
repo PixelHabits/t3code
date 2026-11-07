@@ -3,6 +3,7 @@ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAda
 import {
   CommandId,
   MessageId,
+  type OrchestrationV2ThreadLaunchInput,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -16,14 +17,22 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 
+import {
+  type CapturedTurn,
+  makeCapturingCodexAdapter,
+} from "../../testkit/CapturingCodexAdapter.ts";
 import * as McpToolkitSupport from "../../testkit/McpToolkitSupport.ts";
+import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
+import * as DocumentText from "../provider/DocumentText.ts";
+import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import type * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
@@ -36,9 +45,11 @@ import {
 } from "../workspace/TaskFolders.testkit.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
+import * as EffectWorker from "./EffectWorker.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ThreadLaunch from "./ThreadLaunchService.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
+import * as ThreadMessageIntake from "./ThreadMessageIntake.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 
@@ -847,4 +858,177 @@ it.live(
         }).pipe(Effect.provide(layerTaskFolders));
       }),
     ),
+);
+
+// A bare-repository container keeps `.bare` and its checkouts as its children.
+const containerProjectId = ProjectId.make("project:container");
+const layerContainerLaunch = (holdTurn: Effect.Effect<void>) =>
+  Layer.unwrap(
+    Effect.gen(function* () {
+      const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      return McpToolkitSupport.makeMcpTestBaseLayer({
+        prefix: "t3-container-launch-",
+        name: "container-launch",
+        adapterRegistry: ProviderAdapterRegistry.layerFromAdapters([
+          makeCapturingCodexAdapter(capturedTurns, { response: "done", modelSelection, holdTurn }),
+        ]),
+        providerRegistry: ProviderRegistryMock.layer([
+          {
+            instanceId: modelSelection.instanceId,
+            driver: ProviderDriverKind.make("codex"),
+            enabled: true,
+            installed: true,
+            version: "test",
+            status: "ready",
+            auth: { status: "authenticated" },
+            checkedAt: "2026-12-01T00:00:00.000Z",
+            models: [
+              {
+                slug: modelSelection.model,
+                name: modelSelection.model,
+                isCustom: false,
+                capabilities: null,
+              },
+            ],
+            slashCommands: [],
+            skills: [],
+          },
+        ]),
+      }).pipe(Layer.provideMerge(DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer))));
+    }),
+  );
+
+const containerGit = (cwd: string, ...args: ReadonlyArray<string>) =>
+  GitVcsDriver.GitVcsDriver.pipe(
+    Effect.flatMap((driver) => driver.execute({ operation: "containerLaunch.git", cwd, args })),
+    Effect.map((result) => result.stdout.trim()),
+  );
+
+/** A container whose `main` checkout the owner added, registered as the project. */
+const makeContainer = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const tmp = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "t3-container-" }));
+  const source = path.join(tmp, "source");
+  const container = path.join(tmp, "container");
+  yield* fs.makeDirectory(source);
+  yield* containerGit(source, "init", "-b", "main");
+  yield* containerGit(
+    source,
+    "-c",
+    "user.email=t@t",
+    "-c",
+    "user.name=T",
+    "commit",
+    "--allow-empty",
+    "-m",
+    "initial",
+  );
+  yield* containerGit(source, "clone", "--bare", "--", source, path.join(container, ".bare"));
+  yield* fs.writeFileString(path.join(container, ".git"), "gitdir: ./.bare\n");
+  yield* containerGit(container, "worktree", "add", "--", path.join(container, "main"), "main");
+  yield* (yield* ProjectService.ProjectService).create({
+    commandId: CommandId.make("command:container:project"),
+    projectId: containerProjectId,
+    title: "Container",
+    workspaceRoot: container,
+  });
+  return container;
+});
+
+/** What `launchThread` in ws.ts runs for a launch from the app. */
+const launchFromApp = Effect.fn("containerLaunch.launchFromApp")(function* (
+  name: string,
+  workspaceStrategy: OrchestrationV2ThreadLaunchInput["workspaceStrategy"],
+) {
+  const launches = yield* ThreadLaunch.ThreadLaunchService;
+  const commandId = CommandId.make(`command:${name}`);
+  const resolved = yield* launches.resolveClientWorkspaceStrategy({
+    commandId,
+    projectId: containerProjectId,
+    workspaceStrategy,
+  });
+  yield* launches.checkWorktreeBase({
+    commandId,
+    projectId: containerProjectId,
+    workspaceStrategy: resolved,
+  });
+  const launched = yield* ThreadMessageIntake.launchThread({
+    ...launchInput({ command: `command:${name}`, message: "Add a line to the notes" }),
+    threadId: ThreadId.make(`thread:${name}`),
+    projectId: containerProjectId,
+    workspaceStrategy: resolved,
+  });
+  const settled = yield* preparationSettled(launched.threadId);
+  assert.equal(settled.runs[0]?.status, "starting", JSON.stringify(settled.turnItems));
+  return settled.thread;
+});
+
+it.live(
+  "an app launch in a new worktree gets a marked folder beside the container's checkouts",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const container = yield* makeContainer;
+      const thread = yield* launchFromApp("app-worktree", { type: "worktree", baseRef: "main" });
+      const worktreePath = thread.worktreePath!;
+      assert.equal(path.dirname(worktreePath), container);
+      assert.notEqual(worktreePath, path.join(container, "main"));
+      assert.equal(yield* containerGit(worktreePath, "branch", "--show-current"), thread.branch);
+      const adminDir = yield* containerGit(worktreePath, "rev-parse", "--absolute-git-dir");
+      assert.isTrue(yield* fs.exists(path.join(adminDir, "t3code-created")));
+    }).pipe(
+      Effect.provide(layerContainerLaunch(Effect.void)),
+      Effect.scoped,
+      Effect.provide(NodeServices.layer),
+    ),
+);
+
+it.live(
+  "an app launch in a container's project folder works and checkpoints in its default checkout",
+  () =>
+    Effect.gen(function* () {
+      const edited = yield* Deferred.make<void>();
+      yield* Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const checkout = path.join(yield* makeContainer, "main");
+        const thread = yield* launchFromApp("app-root", { type: "root" });
+        assert.equal(thread.worktreePath, checkout);
+        assert.equal(thread.branch, "main");
+
+        yield* worker.drain();
+        // The agent edits a file during its turn.
+        yield* fs.writeFileString(path.join(checkout, "NOTES.md"), "A line\n");
+        yield* Deferred.succeed(edited, undefined);
+        yield* threads.streamStoredEventsFrom({ threadId: thread.id }).pipe(
+          Stream.filter(
+            (stored) =>
+              stored.event.type === "run.updated" && stored.event.payload.status === "completed",
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+        yield* worker.drain();
+        const projection = yield* threads.getThreadProjection(thread.id);
+        assert.equal(projection.providerSessions[0]?.cwd, checkout);
+        const runCheckpoint = projection.checkpoints.find(
+          (checkpoint) => checkpoint.runId === projection.runs[0]?.id,
+        );
+        const threadStart = projection.checkpoints.find(
+          (checkpoint) => checkpoint.runId === null && checkpoint.ordinalWithinScope === 0,
+        );
+        assert.equal(runCheckpoint?.status, "ready");
+        const diff = yield* (yield* CheckpointStore.CheckpointStore).diffCheckpoints({
+          cwd: checkout,
+          fromCheckpointRef: threadStart!.ref,
+          toCheckpointRef: runCheckpoint!.ref,
+          ignoreWhitespace: false,
+        });
+        assert.include(diff, "+A line");
+      }).pipe(Effect.provide(layerContainerLaunch(Deferred.await(edited))));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

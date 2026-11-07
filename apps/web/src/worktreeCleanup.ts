@@ -1,4 +1,4 @@
-import { isSameOrInsideProjectPath } from "@t3tools/shared/path";
+import { isSameOrInsideProjectPath, normalizeProjectPathForComparison } from "@t3tools/shared/path";
 
 import type { Project, ThreadShell } from "./types";
 
@@ -30,7 +30,16 @@ export function getOrphanedWorktreePathForThread(
       isSameOrInsideProjectPath(targetWorktreePath, project.workspaceRoot),
     );
 
-  return isShared ? null : targetWorktreePath;
+  // A bare-repository project keeps its checkouts directly in its folder, and the server removes
+  // only the ones T3 Code created there, which the client cannot tell apart.
+  const parentFolder = normalizeProjectPathForComparison(
+    targetWorktreePath.replace(/[\\/]+[^\\/]+[\\/]*$/, ""),
+  );
+  const isProjectChild = projects.some(
+    (project) => normalizeProjectPathForComparison(project.workspaceRoot) === parentFolder,
+  );
+
+  return isShared || isProjectChild ? null : targetWorktreePath;
 }
 
 export function formatWorktreePathForDisplay(worktreePath: string): string {

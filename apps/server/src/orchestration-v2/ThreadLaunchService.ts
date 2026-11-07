@@ -61,6 +61,11 @@ import type * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { parseGitCloneProgressLine } from "../project/gitCloneProgress.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
+import {
+  makeIsBareWorktreeContainer,
+  makeProjectFolderCheckout,
+} from "../project/worktreeContainer.ts";
+import * as ProcessRunner from "../processRunner.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -363,6 +368,10 @@ const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const isBareWorktreeContainer = yield* makeIsBareWorktreeContainer;
+  const projectFolderCheckout = yield* makeProjectFolderCheckout.pipe(
+    Effect.provide(ProcessRunner.layer),
+  );
   // A project-folder launch that names no branch records the folder's checkout, as the composer does.
   const launchBranch = (strategy: ThreadLaunchWorkspaceStrategy, workspaceRoot: string) =>
     strategy.type === "root" && strategy.branch === undefined
@@ -540,7 +549,7 @@ const make = Effect.gen(function* () {
       ],
       { concurrency: "unbounded" },
     );
-    if (repositoryRoot === null) {
+    if (repositoryRoot === null && !(yield* isBareWorktreeContainer(cwd))) {
       // The registry reports a repository Git cannot read as none; ask Git whether it is one.
       const unusable = yield* checkpointStore.isGitRepository(cwd).pipe(Effect.flip, Effect.option);
       const attributes = { projectId: project.id, projectTitle: project.title, workspaceRoot: cwd };
@@ -612,6 +621,7 @@ const make = Effect.gen(function* () {
       .getById(projectId)
       .pipe(Effect.orElseSucceed(() => Option.none()));
     if (Option.isNone(project)) return false;
+    if (yield* isBareWorktreeContainer(project.value.workspaceRoot)) return false;
     // Unlike `git.repositoryRoot`, this fails on a repository Git cannot read, which is not "no repository".
     return yield* checkpointStore.isGitRepository(project.value.workspaceRoot).pipe(
       Effect.map((isRepository) => !isRepository),
@@ -773,6 +783,8 @@ const make = Effect.gen(function* () {
       const requestedBranch = input.workspaceStrategy.branch;
       const generatedTemporaryBranch =
         input.workspaceStrategy.type === "worktree" && requestedBranch === undefined;
+      let containerWorktree = false;
+      let containerBranchName: { readonly name: string; readonly exact: boolean } | undefined;
       let branch: string | null;
       if (generatedTemporaryBranch) {
         const uuid = yield* randomUuidV4;
@@ -914,6 +926,42 @@ const make = Effect.gen(function* () {
             }
           }
         }
+        // A container worktree's folder comes from its branch, so the branch is named before checkout.
+        if (
+          branch !== null &&
+          (generatedTemporaryBranch || isTemporaryWorktreeBranch(branch)) &&
+          (yield* isBareWorktreeContainer(project.workspaceRoot))
+        ) {
+          containerWorktree = true;
+          const temporaryBranch = branch;
+          if (initialMessage !== undefined)
+            containerBranchName = yield* (
+              branchName === null
+                ? generateBranchNameFor(project.workspaceRoot, initialMessage)
+                : Fiber.join(branchName)
+            ).pipe(
+              Effect.map(({ branch: name, exactName }) => ({ name, exact: exactName })),
+              Effect.catch((error) =>
+                Effect.logWarning("Thread worktree branch naming failed", {
+                  commandId: input.commandId,
+                  threadId,
+                  cause: error,
+                }).pipe(
+                  Effect.andThen(
+                    runId === null
+                      ? Effect.void
+                      : recordBranchRenameFailure(
+                          threadId,
+                          runId,
+                          temporaryBranch,
+                          Cause.fail(error),
+                        ),
+                  ),
+                  Effect.as(undefined),
+                ),
+              ),
+            );
+        }
         yield* setupTracker.stageStatus(threadId, "checkout", "running");
         // Set when a repository the project only contains could not get its worktree.
         let leftOutDetail: string | undefined;
@@ -968,7 +1016,12 @@ const make = Effect.gen(function* () {
                     baseRefName,
                     path: null,
                   },
-                  { progress },
+                  {
+                    progress,
+                    ...(containerBranchName === undefined
+                      ? {}
+                      : { branchName: containerBranchName }),
+                  },
                 )
                 .pipe(
                   Effect.catchIf(
@@ -1022,6 +1075,17 @@ const make = Effect.gen(function* () {
         branch = worktree.refName;
         createdWorktreePath = worktreePath;
         createdBranch = branch;
+        if (
+          runId !== null &&
+          containerBranchName?.exact === true &&
+          branch !== containerBranchName.name
+        )
+          yield* recordBranchRenameFailure(
+            threadId,
+            runId,
+            branch,
+            Cause.fail(`A branch named ${containerBranchName.name} already exists.`),
+          );
         yield* setupTracker.update(threadId, (snapshot) => ({
           ...snapshot,
           worktreePath,
@@ -1069,6 +1133,7 @@ const make = Effect.gen(function* () {
 
       if (
         reused === undefined &&
+        !containerWorktree &&
         worktreePath !== null &&
         branch !== null &&
         initialMessage !== undefined &&
@@ -1620,7 +1685,7 @@ const make = Effect.gen(function* () {
 
       const workspaceStrategy: ThreadLaunchWorkspaceStrategy =
         input.workspaceStrategy.type === "root" && Option.isNone(launchReceipt)
-          ? Option.match(
+          ? yield* Option.match(
               yield* managedFolders
                 .folderForThread({
                   projectId: input.projectId,
@@ -1629,8 +1694,21 @@ const make = Effect.gen(function* () {
                 })
                 .pipe(Effect.mapError(mapError(input, "provision-worktree", candidateThreadId))),
               {
-                onNone: () => input.workspaceStrategy,
-                onSome: (worktreePath) => ({ type: "existing_worktree", worktreePath }),
+                // A bare container's project-folder threads work in its default worktree.
+                onNone: () =>
+                  projectFolderCheckout(project.workspaceRoot).pipe(
+                    Effect.map((checkout): ThreadLaunchWorkspaceStrategy =>
+                      checkout === null
+                        ? input.workspaceStrategy
+                        : { type: "existing_worktree", ...checkout },
+                    ),
+                    Effect.mapError(mapError(input, "resolve-project", candidateThreadId)),
+                  ),
+                onSome: (worktreePath) =>
+                  Effect.succeed<ThreadLaunchWorkspaceStrategy>({
+                    type: "existing_worktree",
+                    worktreePath,
+                  }),
               },
             )
           : input.workspaceStrategy;

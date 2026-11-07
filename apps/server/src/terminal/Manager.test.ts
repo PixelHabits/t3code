@@ -1590,6 +1590,7 @@ it.layer(
               Layer.provide(ServerConfig.layerTest(baseDir, baseDir)),
             ),
             ServerSettings.layerTest(),
+            T3ProjectFileLoader.layer,
           ),
         );
         const runner = yield* ProjectSetupScriptRunner.make.pipe(

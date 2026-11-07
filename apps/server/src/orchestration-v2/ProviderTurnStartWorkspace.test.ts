@@ -336,6 +336,38 @@ it.effect(
     }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect(
+  "recreates a container worktree T3 Code made after cleanup removed it, and nothing else",
+  () =>
+    Effect.gen(function* () {
+      const { fs, path, baseDir, git, workspaceRoot, restore, thread } = yield* fixture;
+      const container = path.join(baseDir, "container");
+      yield* git(baseDir, ["init", "--bare", "-b", "main", path.join(container, ".bare")]);
+      yield* fs.writeFileString(path.join(container, ".git"), "gitdir: ./.bare\n");
+      yield* git(workspaceRoot, ["push", path.join(container, ".bare"), "main"]);
+      const projectId = yield* registerProject(container);
+      const driver = yield* GitVcsDriver.GitVcsDriver;
+      const created = yield* driver.createWorktree({
+        cwd: container,
+        path: null,
+        refName: "main",
+        newRefName: thread.branch,
+      });
+      // Cleanup removes it through Git, which deletes its admin folder and the marker in it.
+      yield* driver.removeWorktree({ cwd: container, path: created.worktree.path, force: true });
+      const ownerFolder = path.join(container, "notes");
+      yield* fs.makeDirectory(path.join(ownerFolder, "node_modules"), { recursive: true });
+
+      yield* restore.restore({ ...thread, projectId, worktreePath: ownerFolder, branch: "notes" });
+      yield* restore.restore({ ...thread, projectId, worktreePath: created.worktree.path });
+
+      assert.deepEqual(yield* fs.readDirectory(ownerFolder), ["node_modules"]);
+      assert.equal(yield* git(created.worktree.path, ["branch", "--show-current"]), thread.branch);
+      const adminDir = yield* git(created.worktree.path, ["rev-parse", "--absolute-git-dir"]);
+      assert.isTrue(yield* fs.exists(path.join(adminDir, "t3code-created")));
+    }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("recreates missing Scratch folders only in the Scratch root", () =>
   Effect.gen(function* () {
     const { fs, path, baseDir, workspaceRoot, restore, thread } = yield* fixture;
