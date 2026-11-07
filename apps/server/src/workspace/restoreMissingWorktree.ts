@@ -336,16 +336,16 @@ export const makeRestoreMissingWorktree = Effect.gen(function* () {
     const leftover = exists && (yield* isLeftoverFolder(worktreePath));
     const pending = exists && !leftover && (yield* findPendingSubmodules(worktreePath)) !== null;
     const setupOwed = exists && !leftover && checkoutsAwaitingSetup.has(worktreePath);
-    if (
-      (exists && !leftover && !pending && !setupOwed) ||
-      !(yield* isManagedWorktreePath(worktreePath))
-    )
-      return;
+    if (exists && !leftover && !pending && !setupOwed) return;
     const project = yield* projects.getById(thread.projectId).pipe(
       Effect.map(Option.getOrUndefined),
       Effect.orElseSucceed(() => undefined),
     );
-    if (project === undefined) return;
+    if (
+      project === undefined ||
+      !(yield* isManagedWorktreePath({ worktreePath, workspaceRoot: project.workspaceRoot }))
+    )
+      return;
     if (pending) {
       yield* finishPendingSubmodules({ cwd: project.workspaceRoot, worktreePath }).pipe(
         Effect.mapError((cause) => new WorktreeRecreateError({ worktreePath, branch, cause })),
