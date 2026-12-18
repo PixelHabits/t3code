@@ -14,9 +14,21 @@ const SUPPORTED = ["darwin-arm64", "linux-arm64", "linux-x64", "win32-arm64", "w
 // Well inside launchd's 20 s ExitTimeOut, which SIGKILLs only the launcher and orphans the runtime.
 const TERMINATE_GRACE_MS = 5_000;
 
+// Keep aligned with packages/shared/src/defaultT3Home.ts, which this published launcher cannot import.
+function defaultT3Home() {
+  const legacyHome = path.join(os.homedir(), ".t3");
+  if (process.platform !== "linux") return legacyHome;
+  const dataHome =
+    (process.env.XDG_DATA_HOME || "").trim() || path.join(os.homedir(), ".local", "share");
+  const xdgHome = path.join(dataHome, "t3code");
+  const holdsState = (home) =>
+    fs.statSync(path.join(home, "userdata"), { throwIfNoEntry: false })?.isDirectory() === true;
+  return holdsState(xdgHome) || !holdsState(legacyHome) ? xdgHome : legacyHome;
+}
+
 function t3Home() {
   const raw = (process.env.T3CODE_HOME || "").trim();
-  if (raw === "") return path.join(os.homedir(), ".t3");
+  if (raw === "") return defaultT3Home();
   if (raw === "~") return os.homedir();
   if (raw.startsWith("~/") || raw.startsWith("~\\")) return path.join(os.homedir(), raw.slice(2));
   return path.resolve(raw);

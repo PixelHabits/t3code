@@ -1115,7 +1115,7 @@ server.listen(Number(flag("--port") ?? 0), host, () => {
         return realSpawner.spawn(
           ChildProcess.make("setsid", ["-w", ...remoteArgs], {
             ...command.options,
-            env: { PATH: process.env.PATH ?? "", HOME: home },
+            env: { PATH: process.env.PATH ?? "", HOME: home, T3CODE_HOME: `${home}/.t3` },
             extendEnv: false,
           }),
         );
@@ -1423,7 +1423,10 @@ const canBind = (port) =>
       // Effect kills a detached command's process group on nonzero exit. A failed SSH
       // command cannot signal the server on the other machine.
       const child = yield* spawner.spawn(
-        ChildProcess.make("sh", args, { env: { HOME: home }, detached: false }),
+        ChildProcess.make("sh", args, {
+          env: { HOME: home, T3CODE_HOME: `${home}/.t3` },
+          detached: false,
+        }),
       );
       const collect = (stream: Stream.Stream<Uint8Array, PlatformError.PlatformError>) =>
         stream.pipe(Stream.decodeText(), Stream.mkString);
@@ -1804,7 +1807,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("remote scripts
       yield* fs.writeFileString(`${stateDir}/port`, "5999\n");
       yield* fs.writeFileString(`${stateDir}/managed`, "managed\n");
 
-      yield* overSsh(root, { HOME: home }, disconnect);
+      yield* overSsh(root, { HOME: home, T3CODE_HOME: `${home}/.t3` }, disconnect);
       assert.isFalse(yield* fs.exists(`${stateDir}/pid`), "the stopped server is still on record");
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );

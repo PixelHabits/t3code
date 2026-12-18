@@ -487,8 +487,13 @@ ensure_remote_node_path() {
 }
 `;
 
+// Keep the Linux default aligned with packages/shared/src/defaultT3Home.ts.
 // The shell export lets the runner and the server it starts use the home this script resolved.
-const REMOTE_T3_HOME_SCRIPT = `DEFAULT_SERVER_HOME="\${T3CODE_HOME:-$HOME/.t3}"
+export const REMOTE_T3_HOME_SCRIPT = `if [ -z "\${T3CODE_HOME:-}" ] && [ "$(uname -s 2>/dev/null || true)" = Linux ]; then
+  T3CODE_HOME="\${XDG_DATA_HOME:-$HOME/.local/share}/t3code"
+  if [ ! -d "$T3CODE_HOME/userdata" ] && [ -d "$HOME/.t3/userdata" ]; then T3CODE_HOME="$HOME/.t3"; fi
+fi
+DEFAULT_SERVER_HOME="\${T3CODE_HOME:-$HOME/.t3}"
 export T3CODE_HOME="$DEFAULT_SERVER_HOME"`;
 
 const REMOTE_RUNNER_SCRIPT = `#!/bin/sh

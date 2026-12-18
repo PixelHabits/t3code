@@ -126,6 +126,7 @@ it.effect("starts the hub requiring a session token and reports the one it print
           input: remoteDeviceScript("owner", mode),
           env: {
             HOME: home,
+            T3CODE_HOME: NodePath.join(home, ".t3"),
             PATH: `${NodePath.join(home, "bin")}:/usr/bin:/bin`,
             ANDROID_HOME: NodePath.join(home, "sdk"),
           },
@@ -190,6 +191,7 @@ it.effect("stop kills a hub that ignores SIGTERM instead of leaving it running",
           input: remoteDeviceScript("owner", mode),
           env: {
             HOME: home,
+            T3CODE_HOME: NodePath.join(home, ".t3"),
             PATH: `${NodePath.join(home, "bin")}:/usr/bin:/bin`,
             ANDROID_HOME: NodePath.join(home, "sdk"),
           },

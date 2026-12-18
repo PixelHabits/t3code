@@ -64,7 +64,7 @@ T3 Code learns which machines stay online. A machine that is online less than 22
 
 ## Desktop-managed SSH
 
-In the desktop app, open **Settings → Environments → Add environment → SSH** and enter a host or SSH alias (e.g. `user@example.com`). T3 Code downloads its runtime into the T3 home on the Linux or Apple Silicon macOS host (`T3CODE_HOME` if the host's login shell sets it, otherwise `~/.t3`), starts or reuses a server, and manages port forwarding automatically.
+In the desktop app, open **Settings → Environments → Add environment → SSH** and enter a host or SSH alias (e.g. `user@example.com`). T3 Code downloads its runtime into the T3 home on the Linux or Apple Silicon macOS host (`T3CODE_HOME` if the host's login shell sets it, otherwise `~/.local/share/t3code` on Linux unless only `~/.t3` exists, and `~/.t3` on macOS), starts or reuses a server, and manages port forwarding automatically.
 
 - Provider CLIs must be on a non-interactive login shell's `PATH` (check with `ssh user@example.com 'sh -lc "command -v claude codex"'`).
 - For 2FA/Duo hosts on macOS/Linux, enable SSH `ControlMaster` in `~/.ssh/config` and open a terminal SSH session first.
