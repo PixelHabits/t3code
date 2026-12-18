@@ -1,3 +1,4 @@
+import { defaultT3Home } from "@t3tools/shared/defaultT3Home";
 import * as Option from "effect/Option";
 
 export type JoinPath = (first: string, ...segments: string[]) => string;
@@ -13,10 +14,12 @@ function normalizeConfiguredBaseDir(t3Home: Option.Option<string>): Option.Optio
 export function resolveDesktopBaseDir(input: {
   readonly homeDirectory: string;
   readonly joinPath: JoinPath;
+  readonly platform: NodeJS.Platform;
   readonly t3Home: Option.Option<string>;
+  readonly xdgDataHome: string | undefined;
 }): string {
   const configured = normalizeConfiguredBaseDir(input.t3Home);
-  if (Option.isNone(configured)) return input.joinPath(input.homeDirectory, ".t3");
+  if (Option.isNone(configured)) return defaultT3Home(input);
   const baseDir = configured.value;
   // Same rule as the server's resolveBaseDir, or the two would keep their state in different folders.
   if (baseDir === "~") return input.homeDirectory;

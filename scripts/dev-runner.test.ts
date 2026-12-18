@@ -206,6 +206,7 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
             devUrl: undefined,
           }).pipe(
             Effect.provideService(HostProcess.HomeDirectory, "/home/dev"),
+            Effect.provideService(HostProcess.Platform, "darwin"),
             Effect.map((env) => env.T3CODE_HOME),
           );
 

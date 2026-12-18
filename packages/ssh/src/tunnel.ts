@@ -667,7 +667,12 @@ t3_acquire_lock() {
 
 // A profile can export a quoted `~`, which no shell expands. The export lets the runner and the
 // server it starts use the home this script resolved.
-const REMOTE_T3_HOME_SCRIPT = `case "\${T3CODE_HOME:-}" in "~" | "~/"*) T3CODE_HOME="$HOME\${T3CODE_HOME#"~"}" ;; esac
+// Keep the Linux default aligned with packages/shared/src/defaultT3Home.ts.
+export const REMOTE_T3_HOME_SCRIPT = `case "\${T3CODE_HOME:-}" in "~" | "~/"*) T3CODE_HOME="$HOME\${T3CODE_HOME#"~"}" ;; esac
+if [ -z "\${T3CODE_HOME:-}" ] && [ "$(uname -s 2>/dev/null || true)" = Linux ]; then
+  case "\${XDG_DATA_HOME:-}" in /*) T3CODE_HOME="$XDG_DATA_HOME/t3code" ;; *) T3CODE_HOME="$HOME/.local/share/t3code" ;; esac
+  if [ ! -d "$T3CODE_HOME/userdata" ] && [ -d "$HOME/.t3/userdata" ]; then T3CODE_HOME="$HOME/.t3"; fi
+fi
 DEFAULT_SERVER_HOME="\${T3CODE_HOME:-$HOME/.t3}"
 export T3CODE_HOME="$DEFAULT_SERVER_HOME"`;
 

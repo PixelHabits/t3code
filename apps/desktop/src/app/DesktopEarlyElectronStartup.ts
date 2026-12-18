@@ -57,7 +57,9 @@ function resolveEarlyDesktopSettingsPath(input: {
   const baseDir = resolveDesktopBaseDir({
     homeDirectory: input.homeDirectory,
     joinPath: input.joinPath,
+    platform: "linux",
     t3Home,
+    xdgDataHome: input.env.XDG_DATA_HOME,
   });
   const stateDir = resolveDesktopStateDir({
     baseDir,

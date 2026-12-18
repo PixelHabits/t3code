@@ -77,7 +77,7 @@ Use these steps when a restart is not enough or the running launcher could not b
 
 First, identify the T3 home directory (`<T3 home>`) and database path for the service:
 
-- The default T3 home is `~/.t3` on Linux/macOS and `%USERPROFILE%\.t3` on Windows (`$HOME\.t3` in PowerShell).
+- The default T3 home is `${XDG_DATA_HOME:-~/.local/share}/t3code` on Linux, unless only `~/.t3` holds a `userdata` folder, `~/.t3` on macOS, and `%USERPROFILE%\.t3` on Windows (`$HOME\.t3` in PowerShell).
 - If the service uses a custom home, run `t3 service status` or inspect the installed service definition:
   - **Linux**: Check `T3CODE_HOME` in `systemctl --user cat t3code.service` (`~/.config/systemd/user/t3code.service`).
   - **macOS**: Check `T3CODE_HOME` in `~/Library/LaunchAgents/com.t3tools.t3code.service.plist`.

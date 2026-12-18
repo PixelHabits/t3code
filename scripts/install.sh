@@ -8,7 +8,9 @@
 #   T3CODE_CHANNEL           release train to follow: stable, nightly, or preview
 #                            (default: stable; preview is a maintainers' test train)
 #   T3CODE_VERSION           exact version to install (overrides T3CODE_CHANNEL)
-#   T3CODE_HOME              T3 home directory (default: ~/.t3)
+#   T3CODE_HOME              T3 home directory (default: ~/.t3; on Linux
+#                            ${XDG_DATA_HOME:-~/.local/share}/t3code unless only
+#                            ~/.t3 holds userdata)
 #   T3CODE_INSTALL_BIN_DIR   where the `t3` command goes (default: ~/.local/bin)
 #   T3CODE_RELEASE_BASE_URL  mirror for releases/download (default: GitHub)
 #
@@ -19,7 +21,13 @@ set -eu
 
 repo="pingdotgg/t3code"
 base_url="${T3CODE_RELEASE_BASE_URL:-https://github.com/${repo}/releases/download}"
-t3_home="${T3CODE_HOME:-$HOME/.t3}"
+t3_home="${T3CODE_HOME:-}"
+# Keep aligned with packages/shared/src/defaultT3Home.ts.
+if [ -z "$t3_home" ] && [ "$(uname -s 2>/dev/null || true)" = Linux ]; then
+  case "${XDG_DATA_HOME:-}" in /*) t3_home="$XDG_DATA_HOME/t3code" ;; *) t3_home="$HOME/.local/share/t3code" ;; esac
+  if [ ! -d "$t3_home/userdata" ] && [ -d "$HOME/.t3/userdata" ]; then t3_home="$HOME/.t3"; fi
+fi
+t3_home="${t3_home:-$HOME/.t3}"
 # A quoted value or a service file leaves `~` for us to expand, as the server does.
 case "$t3_home" in "~" | "~/"*) t3_home="$HOME${t3_home#"~"}" ;; esac
 case "$t3_home" in

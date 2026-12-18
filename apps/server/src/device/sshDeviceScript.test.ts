@@ -131,6 +131,7 @@ it.effect.each([
             remoteDeviceScript("owner", mode),
           env: {
             HOME: home,
+            T3CODE_HOME: NodePath.join(home, ".t3"),
             PATH: `${NodePath.join(home, "bin")}:/usr/bin:/bin`,
             ANDROID_HOME: NodePath.join(home, "sdk"),
             EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS: "-gpu auto",
@@ -197,6 +198,7 @@ it.effect("stop kills a hub that ignores SIGTERM instead of leaving it running",
           input: remoteDeviceScript("owner", mode),
           env: {
             HOME: home,
+            T3CODE_HOME: NodePath.join(home, ".t3"),
             PATH: `${NodePath.join(home, "bin")}:/usr/bin:/bin`,
             ANDROID_HOME: NodePath.join(home, "sdk"),
           },
@@ -264,6 +266,7 @@ process.kill = (pid, signal) => (signal === "SIGKILL" ? true : kill(pid, signal)
           input: remoteDeviceScript("owner", mode),
           env: {
             HOME: home,
+            T3CODE_HOME: NodePath.join(home, ".t3"),
             PATH: `${NodePath.join(home, "bin")}:/usr/bin:/bin`,
             ANDROID_HOME: NodePath.join(home, "sdk"),
             ...(stuck ? { NODE_OPTIONS: `--require ${preload}` } : {}),
