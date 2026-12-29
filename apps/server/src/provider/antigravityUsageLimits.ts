@@ -77,7 +77,6 @@ const WINDOWS: Record<
   weekly: { kind: "weekly", label: "Weekly", mins: 7 * 24 * 60 },
 };
 
-/** Maps `agy usage --json` output; groups such as Gemini and Claude/GPT are metered apart. */
 function antigravityUsageOutputToLimits(
   stdout: string,
   checkedAt: string,
@@ -90,7 +89,14 @@ function antigravityUsageOutputToLimits(
       message: FAILED_MESSAGE,
     });
   }
-  const { groups } = decoded.value.command.data;
+  return antigravityQuotaToLimits(decoded.value.command.data.groups, checkedAt);
+}
+
+/** Maps Google's quota groups; groups such as Gemini and Claude/GPT are metered apart. */
+export function antigravityQuotaToLimits(
+  groups: (typeof UsageOutput.Type)["command"]["data"]["groups"],
+  checkedAt: string,
+): ServerProviderUsageLimits {
   // Managed accounts can return SUCCESS with instructions instead of quota readings.
   // An unexplained empty result is still a failed probe, so it preserves the last good limits.
   if (

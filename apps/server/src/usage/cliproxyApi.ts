@@ -21,6 +21,7 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import { transportErrorCode, UNTRUSTED_CERTIFICATE_CODES } from "../httpClientErrors.ts";
+import { antigravityQuotaToLimits } from "../provider/antigravityUsageLimits.ts";
 import { codexPlanLabel } from "../provider/CodexProvider.ts";
 import { codexRateLimitsToLimits } from "../provider/codexUsageLimits.ts";
 import { claudeUsageResponseToLimits } from "../provider/claudeUsageLimits.ts";
@@ -42,6 +43,7 @@ const AuthFile = Schema.Struct({
   provider: Schema.String,
   email: Schema.optional(Schema.String),
   disabled: Schema.optional(Schema.Boolean),
+  project_id: Schema.optional(Schema.String),
   id_token: Schema.optional(
     Schema.Struct({
       chatgpt_account_id: Schema.optional(Schema.String),
@@ -191,6 +193,37 @@ function grokUsageResponseToLimits(response: typeof GrokUsageResponse.Type, chec
 }
 
 const decodeGrokUsage = Schema.decodeUnknownEffect(Schema.fromJsonString(GrokUsageResponse));
+
+const ANTIGRAVITY_QUOTA_URL =
+  "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary";
+// Decodes to the field names of `agy usage --json`. The hub adds Google's account header only for
+// some credentials, and Google can answer a request without it with full quota for every model and
+// no windows, so `window` is required.
+const AntigravityQuota = Schema.Struct({
+  groups: Schema.Array(
+    Schema.Struct({
+      name: Schema.String,
+      buckets: Schema.Array(
+        Schema.Struct({
+          id: Schema.String,
+          name: Schema.String,
+          window: Schema.String,
+          remaining_fraction: Schema.Number,
+          reset_time: Schema.optional(Schema.String),
+        }).pipe(
+          Schema.encodeKeys({
+            id: "bucketId",
+            name: "displayName",
+            remaining_fraction: "remainingFraction",
+            reset_time: "resetTime",
+          }),
+        ),
+      ),
+    }).pipe(Schema.encodeKeys({ name: "displayName" })),
+  ),
+});
+const decodeAntigravityQuota = Schema.decodeUnknownEffect(Schema.fromJsonString(AntigravityQuota));
+
 const isUsageLimitSourceError = Schema.is(UsageLimitSourceError);
 
 // Hub responses can contain credentials; expose only failure kind, HTTP status or Node code.
@@ -415,6 +448,32 @@ const HUB_PROVIDERS = new Map<string, HubProvider>([
         return {
           ...listedIdentity(account),
           usageLimits: grokUsageResponseToLimits(usage, checkedAt),
+        };
+      }),
+    },
+  ],
+  [
+    "antigravity",
+    {
+      driver: ProviderDriverKind.make("antigravity"),
+      header: () => ({
+        Authorization: "Bearer $TOKEN$",
+        "Content-Type": "application/json",
+        // As the hub's own control panel sends it.
+        "User-Agent": "antigravity/hub/2.23.0 darwin/arm64",
+      }),
+      read: Effect.fnUntraced(function* ({ account, call, checkedAt }) {
+        if (!account.project_id) {
+          return yield* new UsageLimitSourceError({
+            detail: "The hub reports no Google project for this account.",
+          });
+        }
+        const quota = yield* decodeAntigravityQuota(
+          yield* call(ANTIGRAVITY_QUOTA_URL, { project: account.project_id }),
+        );
+        return {
+          ...listedIdentity(account),
+          usageLimits: antigravityQuotaToLimits(quota.groups, checkedAt),
         };
       }),
     },
