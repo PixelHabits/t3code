@@ -13,6 +13,7 @@ import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpSchema from "effect-acp/compat";
 
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
+import { antigravityPluginDirectories } from "../Drivers/AntigravitySkills.ts";
 import {
   applyAntigravityAcpModelSelection,
   antigravityAuthMethodId,
@@ -650,8 +651,12 @@ describe("readAntigravityProfileMcpNames", () => {
       const profile = yield* fs.makeTempDirectoryScoped();
       const plugins = path.join(profile, "config", "plugins");
       const mcpConfig = JSON.stringify({ mcpServers: { srv: { command: "x" } } });
-      const addPlugin = Effect.fn("addPlugin")(function* (name: string, manifest?: object) {
-        const directory = path.join(plugins, name);
+      const addPlugin = Effect.fn("addPlugin")(function* (
+        name: string,
+        manifest?: object,
+        folder = plugins,
+      ) {
+        const directory = path.join(folder, name);
         yield* fs.makeDirectory(directory, { recursive: true });
         yield* fs.writeFileString(path.join(directory, "mcp_config.json"), mcpConfig);
         if (manifest !== undefined) {
@@ -661,8 +666,14 @@ describe("readAntigravityProfileMcpNames", () => {
       yield* addPlugin("on", { name: "on" });
       yield* addPlugin("shipoff", { name: "shipoff", disabled: true });
       yield* addPlugin("nomanifest");
+      const userGemini = path.join(profile, "home", ".gemini");
+      yield* addPlugin("user", { name: "user" }, path.join(userGemini, "config", "plugins"));
 
-      expect(yield* readAntigravityProfileMcpNames(profile)).toEqual(["on_srv"]);
+      const pluginDirectories = antigravityPluginDirectories(profile, userGemini);
+      expect(yield* readAntigravityProfileMcpNames(profile, pluginDirectories)).toEqual([
+        "user_srv",
+        "on_srv",
+      ]);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 

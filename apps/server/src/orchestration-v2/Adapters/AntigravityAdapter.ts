@@ -71,6 +71,7 @@ import {
   diagnoseAntigravityExit,
 } from "../../provider/acp/AntigravityPromptFailure.ts";
 import { isAntigravitySignInRequiredError } from "../../provider/antigravityAuthSupport.ts";
+import type { AntigravityPluginDirectories } from "../../provider/Drivers/AntigravitySkills.ts";
 import {
   makeAcpAdapter,
   type AcpAdapterFlavor,
@@ -148,6 +149,8 @@ export interface AntigravityAdapterOptions {
   readonly continuationRequests?: Parameters<typeof makeAcpAdapter>[0]["continuationRequests"];
   /** The agent's GEMINI_HOME. Its session logs show turns that ended on an upstream error. */
   readonly profileDirectory?: string;
+  /** The plugins agy loads. The first prompt waits for their MCP servers. */
+  readonly pluginDirectories?: AntigravityPluginDirectories;
 }
 
 /**
@@ -293,6 +296,7 @@ export function makeAntigravityAcpAdapterFlavor(
                 stopProfileMcpWait = stopped;
                 const ready = yield* waitForAntigravityProfileMcpServers(
                   profileDirectory,
+                  options.pluginDirectories ?? Effect.succeed([]),
                   profileMcpLogFile,
                 ).pipe(
                   Effect.provideService(FileSystem.FileSystem, options.fileSystem),

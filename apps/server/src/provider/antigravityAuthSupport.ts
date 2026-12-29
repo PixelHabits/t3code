@@ -490,7 +490,41 @@ const syncAntigravityUserSkillsConfig = Effect.fn("syncAntigravityUserSkillsConf
   },
 );
 
-/** Private GEMINI_HOME isolates credentials and hooks; link global rules, MCP servers and, as a fallback, skills from the real ~/.gemini. */
+/**
+ * agy denies reads through links that leave --gemini-dir, so T3 keeps a plugins.json in the profile
+ * that names the user's plugins folder. agy never writes that file, and skips a missing folder.
+ */
+const referenceAntigravityUserPlugins = Effect.fn("referenceAntigravityUserPlugins")(
+  function* (input: {
+    readonly profileDirectory: string;
+    readonly userHome: string;
+  }): Effect.fn.Return<void, never, FileSystem.FileSystem | Path.Path> {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const configDirectory = path.join(input.profileDirectory, "config");
+    const profilePluginsJson = path.join(configDirectory, "plugins.json");
+    const userPlugins = path.join(input.userHome, ".gemini", "config", "plugins");
+    const desired = `${encodeProfileSkillsConfig({ entries: [{ path: userPlugins }] })}\n`;
+    yield* Effect.gen(function* () {
+      if (yield* isSymlink(fs, configDirectory)) return;
+      const current = yield* fs
+        .readFileString(profilePluginsJson)
+        .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined));
+      if (current !== desired) {
+        yield* writeFileStringAtomically({ filePath: profilePluginsJson, contents: desired });
+      }
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("Antigravity user plugins are not referenced from the profile.", {
+          profilePluginsJson,
+          error,
+        }),
+      ),
+    );
+  },
+);
+
+/** Private GEMINI_HOME isolates credentials and the global hooks.json; link global rules, MCP servers and, as a fallback, skills from the real ~/.gemini. */
 const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(function* (input: {
   readonly profileDirectory: string;
   readonly userHome: string;
@@ -777,6 +811,7 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
     platform,
     linkSkillDirectories: skillsSync !== "synced",
   });
+  yield* referenceAntigravityUserPlugins({ profileDirectory: geminiHome, userHome });
   if (platform === "win32") {
     yield* copyAntigravityUserConfigFiles({
       profileDirectory: geminiHome,

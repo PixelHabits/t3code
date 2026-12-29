@@ -26,6 +26,7 @@ import { collectSessionConfigOptionValues } from "@t3tools/provider-acp/server/r
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 
 import { isAntigravityTextGenerationAvailable } from "../provider/acp/AntigravityConfig.ts";
+import type { AntigravityPluginDirectories } from "../provider/Drivers/AntigravitySkills.ts";
 export { isAntigravityTextGenerationAvailable };
 
 const ANTIGRAVITY_TIMEOUT_MS = 180_000;
@@ -58,6 +59,7 @@ type AntigravityTextRuntime = Pick<
 
 export interface AntigravityTextGenerationOptions {
   readonly profileDirectory: string;
+  readonly pluginDirectories: AntigravityPluginDirectories;
   readonly defaultModel?: Effect.Effect<string | undefined>;
   readonly makeRuntime: (
     cwd: string,
@@ -101,10 +103,10 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
     return true;
   });
 
-  const available = isAntigravityTextGenerationAvailable(options.profileDirectory).pipe(
-    Effect.provideService(FileSystem.FileSystem, fs),
-    Effect.provideService(Path.Path, path),
-  );
+  const available = isAntigravityTextGenerationAvailable(
+    options.profileDirectory,
+    options.pluginDirectories,
+  ).pipe(Effect.provideService(FileSystem.FileSystem, fs), Effect.provideService(Path.Path, path));
 
   const runAntigravityJson = Effect.fn("AntigravityTextGeneration.runJson")(
     function* <S extends Schema.Top>(input: TextGenerationOperations.Request<S>) {
@@ -116,7 +118,7 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
           return yield* new TextGenerationError({
             operation,
             detail:
-              "Antigravity text generation is unavailable for profiles with global hooks or MCP configuration. Select another system model.",
+              "Antigravity text generation is unavailable while global or plugin hooks or MCP servers are configured. Select another system model.",
           });
         }
 

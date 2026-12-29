@@ -7,6 +7,8 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
+import type { AntigravityPluginDirectories } from "../Drivers/AntigravitySkills.ts";
+
 export function parseAntigravityVersion(version: string | null | undefined) {
   const match = /^(?:v|agy_acp_server_)?(\d+)\.(\d+)\.(\d+)/.exec(version?.trim() ?? "");
   return match === null ? undefined : [Number(match[1]), Number(match[2]), Number(match[3])];
@@ -93,14 +95,17 @@ const Configuration = Schema.Record(Schema.String, Schema.Unknown);
 const decodeConfiguration = Schema.decodeEffect(Schema.fromJsonString(Configuration));
 const decodeConfigurationObject = Schema.decodeUnknownEffect(Configuration);
 
-/** Global hooks and MCP servers can run before a helper can deny a tool request. */
+/** Global and plugin hooks and MCP servers can run before a helper can deny a tool request. */
 export const isAntigravityTextGenerationAvailable = Effect.fn(
   "isAntigravityTextGenerationAvailable",
-)(function* (profileDirectory: string) {
+)(function* (profileDirectory: string, pluginDirectories: AntigravityPluginDirectories) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  for (const name of ["hooks.json", "mcp_config.json"]) {
-    const configurationPath = path.join(profileDirectory, "config", name);
+  const files = [path.join(profileDirectory, "config"), ...(yield* pluginDirectories)].flatMap(
+    (directory) =>
+      ["hooks.json", "mcp_config.json"].map((name) => [name, path.join(directory, name)] as const),
+  );
+  for (const [name, configurationPath] of files) {
     if (!(yield* fs.exists(configurationPath))) {
       continue;
     }

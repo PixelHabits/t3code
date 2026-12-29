@@ -6,7 +6,6 @@ import { ANTIGRAVITY_DEFAULT_MODEL } from "@t3tools/contracts/model";
 import type { ProviderSendTurnInput } from "@t3tools/contracts/provider";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { AntigravityAuthMethod } from "@t3tools/contracts/settings";
-import { directoryCandidateNames } from "@t3tools/shared/directoryEntries";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -40,7 +39,10 @@ import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { T3_MCP_TOOL_NAMES } from "@t3tools/shared/t3McpToolPresentation";
 import packageJson from "../../../package.json" with { type: "json" };
 import { TOOL_CALL, TOOL_SEARCH } from "../../mcp/McpToolExposure.ts";
-import { ANTIGRAVITY_PLUGIN_MANIFEST_PATHS } from "../Drivers/AntigravitySkills.ts";
+import {
+  ANTIGRAVITY_PLUGIN_MANIFEST_PATHS,
+  type AntigravityPluginDirectories,
+} from "../Drivers/AntigravitySkills.ts";
 import {
   antigravityModelOptions,
   antigravityServesT3Code,
@@ -651,15 +653,13 @@ const readEnabledMcpNames = Effect.fn("readEnabledMcpNames")(function* (configFi
 });
 
 export const readAntigravityProfileMcpNames = Effect.fn("readAntigravityProfileMcpNames")(
-  function* (profileDirectory: string) {
+  function* (profileDirectory: string, pluginDirectories: AntigravityPluginDirectories) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const configDirectory = path.join(profileDirectory, "config");
     const names = yield* readEnabledMcpNames(path.join(configDirectory, "mcp_config.json"));
 
-    const pluginsDirectory = path.join(configDirectory, "plugins");
-    const plugins = yield* fs.readDirectoryEntries(pluginsDirectory).pipe(
-      Effect.map(directoryCandidateNames),
+    const plugins = yield* pluginDirectories.pipe(
       Effect.orElseSucceed((): ReadonlyArray<string> => []),
     );
     if (plugins.length === 0) return names;
@@ -667,8 +667,8 @@ export const readAntigravityProfileMcpNames = Effect.fn("readAntigravityProfileM
       .readFileString(path.join(configDirectory, "config.json"))
       .pipe(Effect.flatMap(decodeAntigravityPluginPreferences), Effect.option);
     const pluginPreferences = Option.isSome(preferences) ? preferences.value.plugins : undefined;
-    for (const plugin of plugins.toSorted()) {
-      const pluginDirectory = path.join(pluginsDirectory, plugin);
+    for (const pluginDirectory of plugins) {
+      const plugin = path.basename(pluginDirectory);
       if (
         !(yield* isAntigravityPluginLoaded(pluginDirectory, pluginPreferences?.[plugin]?.enabled))
       ) {
@@ -722,9 +722,13 @@ export const antigravityProfileMcpPollSchedule = Schedule.spaced(
 // agy registers profile MCP tools asynchronously. The language server in this process knows
 // which servers have settled; the shared schema cache belongs to the whole profile.
 export const waitForAntigravityProfileMcpServers = Effect.fn("waitForAntigravityProfileMcpServers")(
-  function* (profileDirectory: string, logFile: string) {
+  function* (
+    profileDirectory: string,
+    pluginDirectories: AntigravityPluginDirectories,
+    logFile: string,
+  ) {
     const fs = yield* FileSystem.FileSystem;
-    const names = yield* readAntigravityProfileMcpNames(profileDirectory);
+    const names = yield* readAntigravityProfileMcpNames(profileDirectory, pluginDirectories);
     if (names.length === 0) return;
 
     const log = yield* fs.readFileString(logFile).pipe(Effect.option);

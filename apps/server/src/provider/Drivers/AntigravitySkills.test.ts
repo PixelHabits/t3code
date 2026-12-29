@@ -109,6 +109,12 @@ it.layer(NodeServices.layer)("discoverAntigravitySkills", (it) => {
         JSON.stringify({ plugins: { off: { enabled: false } } }),
       );
       yield* fileSystem.writeFileString(path.join(plugins, ".DS_Store"), "x");
+      const userPlugins = path.join(workspace.userHome, ".gemini", "config", "plugins");
+      yield* writeSkill(
+        path.join(userPlugins, "user", "skills", "user-skill"),
+        skill("user-skill"),
+      );
+      yield* fileSystem.writeFileString(path.join(userPlugins, "user", "plugin.json"), "{}");
       const input = { ...workspace, profileDirectory };
 
       assert.deepEqual(
@@ -120,6 +126,7 @@ it.layer(NodeServices.layer)("discoverAntigravitySkills", (it) => {
           "demo:demo-skill",
           "solo:solo-only",
           "solo:solo-skill",
+          "user:user-skill",
         ],
       );
     }),

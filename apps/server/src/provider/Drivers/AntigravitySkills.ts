@@ -136,6 +136,30 @@ const readIfPresent = <A, R>(
     }),
   );
 
+/** The plugin folders agy loads, in its order: the user's, then the profile's own. */
+export const antigravityPluginDirectories = Effect.fn("antigravityPluginDirectories")(function* (
+  profileDirectory: string,
+  userGemini: string,
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const directories: Array<string> = [];
+  for (const geminiHome of [userGemini, profileDirectory]) {
+    const plugins = path.join(geminiHome, "config", "plugins");
+    const entries = yield* readIfPresent(fileSystem.readDirectoryEntries(plugins), plugins);
+    for (const { name, type } of (entries ?? []).toSorted(compareEntryNames)) {
+      const directory = path.join(plugins, name);
+      const pluginType = yield* readIfPresent(
+        resolveEntryType(fileSystem, directory, type),
+        directory,
+      );
+      if (pluginType === "Directory") directories.push(directory);
+    }
+  }
+  return directories;
+});
+export type AntigravityPluginDirectories = ReturnType<typeof antigravityPluginDirectories>;
+
 type ParseYamlDocument = typeof import("yaml").parse;
 
 function parseSkillFrontmatter(
@@ -563,12 +587,11 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
     return undefined;
   });
 
-  const pluginsDirectory = path.join(input.profileDirectory, "config", "plugins");
-  const plugins = yield* readIfPresent(
-    fileSystem.readDirectoryEntries(pluginsDirectory),
-    pluginsDirectory,
+  const plugins = yield* antigravityPluginDirectories(
+    input.profileDirectory,
+    path.join(input.userHome, ".gemini"),
   );
-  if (plugins !== undefined && plugins.length > 0) {
+  if (plugins.length > 0) {
     const configPath = path.join(input.profileDirectory, "config", "config.json");
     const configInfo = yield* readIfPresent(fileSystem.stat(configPath), configPath);
     if (configInfo?.type === "File" && configInfo.size > BigInt(MAX_SKILL_BYTES)) {
@@ -583,15 +606,10 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
         : undefined;
     const preferences = config === undefined ? undefined : decodePluginPreferences(config);
     const pluginPreferences = preferences?._tag === "Some" ? preferences.value.plugins : undefined;
-    for (const { name: plugin, type } of plugins.toSorted(compareEntryNames)) {
+    for (const pluginDirectory of plugins) {
+      const plugin = path.basename(pluginDirectory);
       const enabled = pluginPreferences?.[plugin]?.enabled;
       if (enabled === false) continue;
-      const pluginDirectory = path.join(pluginsDirectory, plugin);
-      const pluginType = yield* readIfPresent(
-        resolveEntryType(fileSystem, pluginDirectory, type),
-        pluginDirectory,
-      );
-      if (pluginType !== "Directory") continue;
       const manifestSkillPaths = yield* readPluginSkillPaths(pluginDirectory, enabled);
       if (manifestSkillPaths === undefined) continue;
       yield* scanDirectory(

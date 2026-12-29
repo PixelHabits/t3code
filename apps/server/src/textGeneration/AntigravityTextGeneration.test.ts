@@ -17,6 +17,7 @@ import { expect } from "vite-plus/test";
 
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import { removeAntigravitySessionFiles } from "../provider/acp/AntigravitySessionFiles.ts";
+import { antigravityPluginDirectories } from "../provider/Drivers/AntigravitySkills.ts";
 
 import {
   type AntigravityTextGenerationOptions,
@@ -61,6 +62,8 @@ const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* 
   const path = yield* Path.Path;
   const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-antigravity-text-test-" });
   const profileDirectory = path.join(root, "profile");
+  const userGemini = path.join(root, "home", ".gemini");
+  const pluginDirectories = antigravityPluginDirectories(profileDirectory, userGemini);
   const projectDirectory = path.join(root, "project");
   const conversations = path.join(profileDirectory, "antigravity-acp", "conversations");
   const nativeSessionId = options.sessionId ?? SESSION_ID;
@@ -251,6 +254,7 @@ const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* 
 
   const textGeneration = yield* makeAntigravityTextGeneration({
     profileDirectory,
+    pluginDirectories,
     makeRuntime,
     withProcess,
   });
@@ -273,6 +277,8 @@ const makeFixture = Effect.fn("makeAntigravityTextGenerationFixture")(function* 
     fs,
     path,
     profileDirectory,
+    userGemini,
+    pluginDirectories,
     projectDirectory,
     sessionBase,
     brainDirectory,
@@ -468,13 +474,35 @@ it.layer(NodeServices.layer)("AntigravityTextGeneration", (it) => {
       const configDirectory = fixture.path.join(fixture.profileDirectory, "config");
       yield* fixture.fs.makeDirectory(configDirectory, { recursive: true });
       yield* fixture.fs.writeFileString(fixture.path.join(configDirectory, name), value);
-      expect(yield* isAntigravityTextGenerationAvailable(fixture.profileDirectory)).toBe(available);
+      expect(
+        yield* isAntigravityTextGenerationAvailable(
+          fixture.profileDirectory,
+          fixture.pluginDirectories,
+        ),
+      ).toBe(available);
       const result = yield* fixture.textGeneration
         .generateThreadTitle(fixture.titleInput)
         .pipe(Effect.exit);
       expect(Exit.isSuccess(result)).toBe(available);
       expect(fixture.state.workspaces.length).toBe(available ? 1 : 0);
       yield* fixture.assertCleaned;
+    }),
+  );
+
+  it.effect("refuses a helper for a hook in the user's plugins on a never prepared profile", () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeFixture();
+      const plugin = fixture.path.join(fixture.userGemini, "config", "plugins", "demo");
+      yield* fixture.fs.makeDirectory(plugin, { recursive: true });
+      yield* fixture.fs.writeFileString(
+        fixture.path.join(plugin, "hooks.json"),
+        '{"default":{"SessionStart":[{"command":"do-not-run"}]}}',
+      );
+      const result = yield* fixture.textGeneration
+        .generateThreadTitle(fixture.titleInput)
+        .pipe(Effect.exit);
+      expect(Exit.isSuccess(result)).toBe(false);
+      expect(fixture.state.workspaces).toEqual([]);
     }),
   );
 

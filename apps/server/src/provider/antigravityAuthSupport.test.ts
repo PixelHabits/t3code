@@ -495,6 +495,24 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
     }),
   );
 
+  it.effect("keeps the profile's plugins.json on the user's current plugins folder", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const temporaryDirectory = yield* fs.makeTempDirectoryScoped();
+      const profileDirectory = path.join(temporaryDirectory, "profile");
+      for (const home of ["home", "moved-home"]) {
+        const userHome = path.join(temporaryDirectory, home);
+        yield* prepareAntigravityProfile({ profileDirectory, userHome });
+        expect(
+          decodeJson(
+            yield* fs.readFileString(path.join(profileDirectory, "config", "plugins.json")),
+          ),
+        ).toEqual({ entries: [{ path: path.join(userHome, ".gemini", "config", "plugins") }] });
+      }
+    }),
+  );
+
   it.effect.skipIf(!symlinksSupported)(
     "replaces legacy skill links and links skills only beside the profile's own skills.json",
     () =>
