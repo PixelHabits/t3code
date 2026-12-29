@@ -23,6 +23,7 @@ import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStr
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import {
   antigravityUserSkillDirectories,
+  resolveAntigravityUserGemini,
   resolveAntigravityUserHome,
 } from "./Drivers/AntigravitySkills.ts";
 
@@ -371,14 +372,15 @@ const decodeProfileSkillsConfig = Schema.decodeUnknownOption(ProfileSkillsConfig
 const encodeProfileSkillsConfig = Schema.encodeSync(ProfileSkillsConfigJson);
 
 /**
- * agy counts each skill's configured path against its skill-list budget, so linking ~/.gemini's
+ * agy counts each skill's configured path against its skill-list budget, so linking the user's
  * skill folders under the long profile path evicts skills. agy also denies reads through links
  * that leave --gemini-dir. Referencing the global paths in skills.json avoids both problems.
  */
 const syncAntigravityUserSkillsConfig = Effect.fn("syncAntigravityUserSkillsConfig")(
   function* (input: {
     readonly profileDirectory: string;
-    readonly userHome: string;
+    readonly userGemini: string;
+    readonly inUse: boolean;
   }): Effect.fn.Return<
     "synced" | "profile-owned" | "failed",
     never,
@@ -386,7 +388,7 @@ const syncAntigravityUserSkillsConfig = Effect.fn("syncAntigravityUserSkillsConf
   > {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const userGemini = path.join(input.userHome, ".gemini");
+    const { userGemini } = input;
     const userSkillDirectories = antigravityUserSkillDirectories(path, userGemini);
     const userSkillsJson = path.join(userGemini, "config", "skills.json");
     const profileSkillsJson = path.join(input.profileDirectory, "config", "skills.json");
@@ -400,9 +402,12 @@ const syncAntigravityUserSkillsConfig = Effect.fn("syncAntigravityUserSkillsConf
       if (yield* isSymlink(fs, path.dirname(profileSkillsJson))) return "profile-owned" as const;
       const entries: Array<{ readonly path: string }> = [];
       for (const directory of userSkillDirectories) {
-        if (yield* isType(directory, "Directory")) entries.push({ path: directory });
+        if (input.inUse && (yield* isType(directory, "Directory"))) {
+          entries.push({ path: directory });
+        }
       }
-      const inherits = (yield* isType(userSkillsJson, "File")) ? [{ path: userSkillsJson }] : [];
+      const inherits =
+        input.inUse && (yield* isType(userSkillsJson, "File")) ? [{ path: userSkillsJson }] : [];
       const desired =
         entries.length === 0 && inherits.length === 0
           ? undefined
@@ -497,13 +502,13 @@ const syncAntigravityUserSkillsConfig = Effect.fn("syncAntigravityUserSkillsConf
 const referenceAntigravityUserPlugins = Effect.fn("referenceAntigravityUserPlugins")(
   function* (input: {
     readonly profileDirectory: string;
-    readonly userHome: string;
+    readonly userGemini: string;
   }): Effect.fn.Return<void, never, FileSystem.FileSystem | Path.Path> {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const configDirectory = path.join(input.profileDirectory, "config");
     const profilePluginsJson = path.join(configDirectory, "plugins.json");
-    const userPlugins = path.join(input.userHome, ".gemini", "config", "plugins");
+    const userPlugins = path.join(input.userGemini, "config", "plugins");
     const desired = `${encodeProfileSkillsConfig({ entries: [{ path: userPlugins }] })}\n`;
     yield* Effect.gen(function* () {
       if (yield* isSymlink(fs, configDirectory)) return;
@@ -524,16 +529,17 @@ const referenceAntigravityUserPlugins = Effect.fn("referenceAntigravityUserPlugi
   },
 );
 
-/** Private GEMINI_HOME isolates credentials and the global hooks.json; link global rules, MCP servers and, as a fallback, skills from the real ~/.gemini. */
+/** Private GEMINI_HOME isolates credentials and the global hooks.json; link global rules, MCP servers and, as a fallback, skills from the user's own folder. */
 const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(function* (input: {
   readonly profileDirectory: string;
-  readonly userHome: string;
+  readonly userGemini: string;
+  readonly inUse: boolean;
   readonly platform: NodeJS.Platform;
   readonly linkSkillDirectories: boolean;
 }): Effect.fn.Return<void, never, FileSystem.FileSystem | Path.Path> {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const userGemini = path.join(input.userHome, ".gemini");
+  const { userGemini } = input;
   const links = antigravityUserSkillDirectories(path, input.profileDirectory);
   const targets = antigravityUserSkillDirectories(path, userGemini);
   const directoryType = input.platform === "win32" ? "junction" : "dir";
@@ -562,7 +568,7 @@ const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(functio
       if (parentDir !== input.profileDirectory && (yield* isSymlink(fs, parentDir))) return;
       const retireSkillLink =
         !input.linkSkillDirectories && (link === links[0] || link === links[1]);
-      if (retireSkillLink || !(yield* fs.exists(target))) {
+      if (retireSkillLink || !input.inUse || !(yield* fs.exists(target))) {
         // We create absolute links. Normalizing a custom link can collapse ".." across a symlink.
         const previous = yield* fs.readLink(link).pipe(Effect.option);
         if (Option.isSome(previous) && previous.value === target) yield* fs.remove(link);
@@ -608,7 +614,7 @@ const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(functio
 const copyAntigravityUserConfigFiles = Effect.fn("copyAntigravityUserConfigFiles")(
   function* (input: {
     readonly profileDirectory: string;
-    readonly userHome: string;
+    readonly userGemini: string;
     readonly clearLegacySkillsCopy: boolean;
   }): Effect.fn.Return<void, never, FileSystem.FileSystem | Path.Path> {
     const fs = yield* FileSystem.FileSystem;
@@ -624,7 +630,7 @@ const copyAntigravityUserConfigFiles = Effect.fn("copyAntigravityUserConfigFiles
     for (const segments of antigravityUserConfigFiles) {
       const key = segments.join("/");
       const link = path.join(input.profileDirectory, ...segments);
-      const target = path.join(input.userHome, ".gemini", ...segments);
+      const target = path.join(input.userGemini, ...segments);
       yield* Effect.gen(function* () {
         const parentDir = path.dirname(link);
         if (
@@ -681,13 +687,10 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
   const path = yield* Path.Path;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const platform = input.platform ?? (yield* HostProcess.Platform);
+  const baseEnv = input.baseEnv ?? (yield* HostProcess.Environment);
   const userHome =
     input.userHome ??
-    resolveAntigravityUserHome(
-      platform,
-      input.baseEnv ?? process.env,
-      yield* HostProcess.HomeDirectory,
-    );
+    resolveAntigravityUserHome(platform, baseEnv, yield* HostProcess.HomeDirectory);
   const runtimeExecutablePath =
     input.runtimeExecutablePath ??
     (yield* resolveNodeExecutable("Antigravity sign-in", input.baseEnv).pipe(
@@ -717,7 +720,7 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
 
   const geminiHome = path.resolve(input.profileDirectory);
   const acpDirectory = path.join(geminiHome, "antigravity-acp");
-  const caBundlePath = yield* resolveAntigravityCaBundle(platform, input.baseEnv ?? process.env);
+  const caBundlePath = yield* resolveAntigravityCaBundle(platform, baseEnv);
   const profile: AntigravityProfile = {
     platform,
     geminiHome,
@@ -726,7 +729,7 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
     browserCommand,
     ...(caBundlePath === undefined ? {} : { caBundlePath }),
   };
-  const environment = antigravityEnvironment(profile, input.baseEnv ?? process.env, auth);
+  const environment = antigravityEnvironment(profile, baseEnv, auth);
   yield* Effect.gen(function* () {
     const child = yield* spawner
       .spawn(
@@ -801,21 +804,29 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
         authSupportError("The Antigravity profile settings could not be written."),
       ),
     );
-  const skillsSync = yield* syncAntigravityUserSkillsConfig({
-    profileDirectory: geminiHome,
-    userHome,
-  });
-  yield* linkAntigravityUserConfig({
-    profileDirectory: geminiHome,
-    userHome,
+  const { userGemini, unusedGemini } = yield* resolveAntigravityUserGemini(
     platform,
-    linkSkillDirectories: skillsSync !== "synced",
+    baseEnv,
+    userHome,
+  );
+  const syncUserGemini = Effect.fnUntraced(function* (folder: string, inUse: boolean) {
+    const user = { profileDirectory: geminiHome, userGemini: folder, inUse };
+    const skillsSync = yield* syncAntigravityUserSkillsConfig(user);
+    yield* linkAntigravityUserConfig({
+      ...user,
+      platform,
+      linkSkillDirectories: skillsSync !== "synced",
+    });
+    return skillsSync;
   });
-  yield* referenceAntigravityUserPlugins({ profileDirectory: geminiHome, userHome });
+  // The user can move their folder between launches, so what T3 made for the unused one goes first.
+  if (unusedGemini !== undefined) yield* syncUserGemini(unusedGemini, false);
+  const skillsSync = yield* syncUserGemini(userGemini, true);
+  yield* referenceAntigravityUserPlugins({ profileDirectory: geminiHome, userGemini });
   if (platform === "win32") {
     yield* copyAntigravityUserConfigFiles({
       profileDirectory: geminiHome,
-      userHome,
+      userGemini,
       clearLegacySkillsCopy: skillsSync !== "failed",
     });
   }

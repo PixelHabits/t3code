@@ -26,6 +26,7 @@ const makeWorkspace = Effect.fn("makeWorkspace")(function* () {
   return {
     cwd: path.join(temporaryDirectory, "workspace"),
     userHome: path.join(temporaryDirectory, "home"),
+    userGemini: path.join(temporaryDirectory, "home", ".gemini"),
     profileDirectory: path.join(temporaryDirectory, "profile"),
     expandsHome: true,
   };

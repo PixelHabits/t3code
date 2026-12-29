@@ -24,6 +24,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
 import { resolveAntigravityInstanceDirectories } from "../antigravityAuthSupport.ts";
+import { resolveAntigravityUserGemini } from "./AntigravitySkills.ts";
 import {
   ANTIGRAVITY_CACHE_FILE_NAME,
   antigravityRateModel,
@@ -146,9 +147,17 @@ const make = Effect.gen(function* () {
       ?.split(",")
       .map((value) => value.trim())
       .filter(Boolean);
+    const { userGemini } = yield* resolveAntigravityUserGemini(
+      yield* HostProcess.Platform,
+      environment,
+      home,
+    ).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+    );
     const defaults = [
       ...["antigravity", "antigravity-cli", "antigravity-ide", "antigravity-backup"].map((name) =>
-        path.join(home, ".gemini", name),
+        path.join(userGemini, name),
       ),
       path.join(home, ".config", "antigravity"),
     ];

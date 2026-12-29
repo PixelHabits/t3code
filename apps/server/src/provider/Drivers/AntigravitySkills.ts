@@ -25,7 +25,35 @@ export function resolveAntigravityUserHome(
   return environment.HOME || home;
 }
 
-/** Global ~/.gemini skill directories; ~/.agents/skills is ignored because .agents/skills is project-only. */
+/**
+ * The user's Gemini folder: on Linux `$XDG_CONFIG_HOME/gemini` once it holds a `config` folder,
+ * else ~/.gemini. agy itself only knows ~/.gemini. `unusedGemini` is the other of the two.
+ */
+export const resolveAntigravityUserGemini = Effect.fn("resolveAntigravityUserGemini")(function* (
+  platform: NodeJS.Platform,
+  environment: NodeJS.ProcessEnv,
+  userHome: string,
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const dotGemini = path.join(userHome, ".gemini");
+  if (platform !== "linux") return { userGemini: dotGemini };
+  // The XDG spec ignores an empty or relative XDG_CONFIG_HOME.
+  const xdgConfigHome = environment.XDG_CONFIG_HOME;
+  const configHome =
+    xdgConfigHome !== undefined && path.isAbsolute(xdgConfigHome)
+      ? xdgConfigHome
+      : path.join(userHome, ".config");
+  const xdgGemini = path.join(configHome, "gemini");
+  const usesXdg = yield* fileSystem
+    .exists(path.join(xdgGemini, "config"))
+    .pipe(Effect.orElseSucceed(() => false));
+  return usesXdg
+    ? { userGemini: xdgGemini, unusedGemini: dotGemini }
+    : { userGemini: dotGemini, unusedGemini: xdgGemini };
+});
+
+/** Global skill directories of a Gemini folder; ~/.agents/skills is ignored because .agents/skills is project-only. */
 export function antigravityUserSkillDirectories(
   path: Path.Path,
   geminiHome: string,
@@ -313,6 +341,7 @@ function resolveSkillsConfigPath(
 export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(function* (input: {
   readonly cwd: string;
   readonly userHome: string;
+  readonly userGemini: string;
   /** The instance's GEMINI_HOME, where agy loads plugins from. */
   readonly profileDirectory: string;
   /** Whether this agy expands a leading `~` in the user's skills.json (1.5.30+). */
@@ -324,10 +353,7 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
 > {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const [configSkills, cliSkills] = antigravityUserSkillDirectories(
-    path,
-    path.join(input.userHome, ".gemini"),
-  );
+  const [configSkills, cliSkills] = antigravityUserSkillDirectories(path, input.userGemini);
   const [profileConfigSkills, profileCliSkills] = antigravityUserSkillDirectories(
     path,
     input.profileDirectory,
@@ -527,7 +553,7 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
       home: undefined,
       scope: "project",
     },
-    // agy loads this one (GEMINI_HOME); at launch it references ~/.gemini's skill roots and skills.json.
+    // agy loads this one (GEMINI_HOME); at launch it references the user's skill roots and skills.json.
     {
       configPath: path.join(input.profileDirectory, "config", "skills.json"),
       baseDir: path.join(input.profileDirectory, "config"),
@@ -535,8 +561,8 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
       scope: "user",
     },
     {
-      configPath: path.join(input.userHome, ".gemini", "config", "skills.json"),
-      baseDir: path.join(input.userHome, ".gemini", "config"),
+      configPath: path.join(input.userGemini, "config", "skills.json"),
+      baseDir: path.join(input.userGemini, "config"),
       home: input.expandsHome ? input.userHome : undefined,
       scope: "user",
     },
@@ -587,10 +613,7 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
     return undefined;
   });
 
-  const plugins = yield* antigravityPluginDirectories(
-    input.profileDirectory,
-    path.join(input.userHome, ".gemini"),
-  );
+  const plugins = yield* antigravityPluginDirectories(input.profileDirectory, input.userGemini);
   if (plugins.length > 0) {
     const configPath = path.join(input.profileDirectory, "config", "config.json");
     const configInfo = yield* readIfPresent(fileSystem.stat(configPath), configPath);

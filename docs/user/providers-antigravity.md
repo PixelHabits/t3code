@@ -40,6 +40,8 @@ API keys are stored outside `settings.json`, and ambient `GEMINI_API_KEY` / Goog
 
 ### Skills and attachments
 
+On Linux, T3 Code uses `$XDG_CONFIG_HOME/gemini` (`~/.config/gemini` by default) in place of `~/.gemini` below when that folder contains a `config` folder. Antigravity's own app and CLI use only `~/.gemini`.
+
 - **Project skills**: Loaded in priority order from `.gemini/skills`, `.agents/skills`, then `.agent/skills`.
 - **Global skills**: Loaded from `~/.gemini/config/skills` or `~/.gemini/antigravity-cli/skills` (list `~/.agents/skills` in `~/.gemini/config/skills.json` or `.agents/skills.json` to include it).
 - **Global rules**: `~/.gemini/AGENTS.md`, `~/.gemini/GEMINI.md` and the rule files in `~/.gemini/config/rules` apply to every Antigravity thread.

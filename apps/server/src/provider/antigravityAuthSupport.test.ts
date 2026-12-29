@@ -4,6 +4,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Result from "effect/Result";
@@ -327,7 +328,14 @@ describe("Antigravity stderr compatibility", () => {
   );
 });
 
-it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
+// Profile preparation reads the user's Gemini folder, which must not be the developer's own.
+const isolatedHost = Layer.mergeAll(
+  NodeServices.layer,
+  Layer.succeed(HostProcess.HomeDirectory, "/nonexistent"),
+  Layer.succeed(HostProcess.Environment, { PATH: process.env.PATH }),
+);
+
+it.layer(isolatedHost)("Antigravity profile preparation", (it) => {
   const prepareSpawn = Effect.fn(function* (
     bundles: ReadonlyArray<string>,
     baseEnv: NodeJS.ProcessEnv = {},
@@ -511,6 +519,58 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
         ).toEqual({ entries: [{ path: path.join(userHome, ".gemini", "config", "plugins") }] });
       }
     }),
+  );
+
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "follows the user's Gemini folder between ~/.gemini and the XDG config home",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped();
+        const userHome = path.join(root, "home");
+        const profileDirectory = path.join(root, "profile");
+        const dotGemini = path.join(userHome, ".gemini");
+        const xdgGemini = path.join(userHome, ".config", "gemini");
+        const customGemini = path.join(root, "xdg", "gemini");
+        for (const folder of [dotGemini, xdgGemini, customGemini]) {
+          yield* fs.makeDirectory(path.join(folder, "config", "skills"), { recursive: true });
+          yield* fs.writeFileString(path.join(folder, "AGENTS.md"), folder);
+        }
+        const expectUserFolder = Effect.fn("expectUserFolder")(function* (
+          folder: string,
+          platform: NodeJS.Platform,
+          xdgConfigHome?: string,
+        ) {
+          yield* prepareAntigravityProfile({
+            profileDirectory,
+            userHome,
+            platform,
+            runtimeExecutablePath: process.execPath,
+            baseEnv: { XDG_CONFIG_HOME: xdgConfigHome },
+          });
+          const profileJson = (name: string) =>
+            fs
+              .readFileString(path.join(profileDirectory, "config", name))
+              .pipe(Effect.map(decodeJson));
+          expect(yield* fs.readFileString(path.join(profileDirectory, "AGENTS.md"))).toBe(folder);
+          expect(yield* profileJson("skills.json")).toEqual({
+            entries: [{ path: path.join(folder, "config", "skills") }],
+          });
+          expect(yield* profileJson("plugins.json")).toEqual({
+            entries: [{ path: path.join(folder, "config", "plugins") }],
+          });
+        });
+
+        yield* expectUserFolder(dotGemini, "darwin");
+        yield* expectUserFolder(xdgGemini, "linux");
+        // The XDG spec ignores a relative path.
+        yield* expectUserFolder(xdgGemini, "linux", "xdg");
+        yield* fs.remove(path.join(xdgGemini, "config"), { recursive: true });
+        yield* expectUserFolder(dotGemini, "linux");
+        yield* fs.remove(profileDirectory, { recursive: true });
+        yield* expectUserFolder(customGemini, "linux", path.join(root, "xdg"));
+      }),
   );
 
   it.effect.skipIf(!symlinksSupported)(

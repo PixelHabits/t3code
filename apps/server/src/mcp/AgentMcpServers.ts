@@ -30,6 +30,7 @@ import * as Schema from "effect/Schema";
 import { parse as parseJsonc } from "jsonc-parser";
 import { parse as parseToml } from "smol-toml";
 
+import { resolveAntigravityUserGemini } from "../provider/Drivers/AntigravitySkills.ts";
 import { resolveClaudeHomePath } from "../provider/Drivers/ClaudeHome.ts";
 import { resolveCodexHomeLayout } from "../provider/Drivers/CodexHomeLayout.ts";
 import { deriveProviderInstanceConfigMap } from "../provider/ProviderInstanceRegistryHydration.ts";
@@ -306,6 +307,11 @@ const configFiles = Effect.fn("AgentMcpServers.configFiles")(function* (
     const layout = yield* resolveCodexHomeLayout(settings);
     codexFiles.push(path.join(layout.sharedHomePath, "config.toml"));
   }
+  const { userGemini } = yield* resolveAntigravityUserGemini(
+    yield* HostProcess.Platform,
+    env,
+    home,
+  );
   const copilotHome = path.join(home, ".copilot");
   const copilotFiles = [
     dir("COPILOT_HOME", ".copilot"),
@@ -349,7 +355,7 @@ const configFiles = Effect.fn("AgentMcpServers.configFiles")(function* (
     {
       agent: "Antigravity",
       driver: ProviderDriverKind.make("antigravity"),
-      path: path.join(home, ".gemini", "antigravity", "mcp_config.json"),
+      path: path.join(userGemini, "antigravity", "mcp_config.json"),
       parse: parseMcpServersJson,
     },
     {
@@ -401,6 +407,7 @@ const make = Effect.gen(function* () {
       Effect.orElseSucceed((): ProviderInstanceConfigMap => ({})),
     );
     return yield* listFrom(fs, icons, providerInstances).pipe(
+      Effect.provideService(FileSystem.FileSystem, fs),
       Effect.provideService(Path.Path, path),
     );
   });

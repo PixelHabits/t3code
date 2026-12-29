@@ -108,6 +108,7 @@ import { readProviderStatusCache, resolveProviderStatusCachePath } from "../prov
 import {
   antigravityPluginDirectories,
   discoverAntigravitySkills,
+  resolveAntigravityUserGemini,
   resolveAntigravityUserHome,
 } from "./AntigravitySkills.ts";
 
@@ -455,9 +456,15 @@ export const AntigravityDriver: ProviderDriver<
       ),
     );
     const profileDirectory = directories.profile;
-    const pluginDirectories = antigravityPluginDirectories(
-      profileDirectory,
-      path.join(userHome, ".gemini"),
+    const resolveUserGemini = resolveAntigravityUserGemini(
+      hostPlatform,
+      processEnvironment,
+      userHome,
+    );
+    const pluginDirectories = resolveUserGemini.pipe(
+      Effect.flatMap(({ userGemini }) =>
+        antigravityPluginDirectories(profileDirectory, userGemini),
+      ),
     );
     // Only a session reports whether agy offers Auto, so keep the last answer across restarts.
     const runtimeModesPath = path.join(profileDirectory, "t3-runtime-modes.json");
@@ -1364,16 +1371,20 @@ export const AntigravityDriver: ProviderDriver<
       snapshotForCwd: (cwd) =>
         !enabled
           ? provider.snapshot.getSnapshot
-          : discoverAntigravitySkills({
-              cwd,
-              userHome,
-              profileDirectory,
-              // Only the version the last health check read from this executable counts: the
-              // cached status may describe a binary that has since been replaced.
-              expandsHome: antigravityExpandsSkillsConfigHome(
-                activeObservation?.executable.version,
+          : resolveUserGemini.pipe(
+              Effect.flatMap(({ userGemini }) =>
+                discoverAntigravitySkills({
+                  cwd,
+                  userHome,
+                  userGemini,
+                  profileDirectory,
+                  // Only the version the last health check read from this executable counts: the
+                  // cached status may describe a binary that has since been replaced.
+                  expandsHome: antigravityExpandsSkillsConfigHome(
+                    activeObservation?.executable.version,
+                  ),
+                }),
               ),
-            }).pipe(
               Effect.provideService(FileSystem.FileSystem, fileSystem),
               Effect.provideService(Path.Path, path),
               Effect.flatMap((skills) => provider.snapshotForCwd(cwd, skills)),
